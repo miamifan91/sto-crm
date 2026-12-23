@@ -1,0 +1,70 @@
+"""Розрахунки замовлення-наряду. Уся арифметика CRM живе тут."""
+import math
+
+DEFAULT_PERCENT = 50     # частка майстра від вартості робіт, %
+OVERRIDES = ("works_sum", "parts_sum", "total", "master_pay")   # підсумки, які можна змінити вручну
+
+
+def num(v, name="число"):
+    """Число з поля форми: приймає кому, пробіли; порожнє -> None."""
+    s = str("" if v is None else v).replace("\u00a0", "").replace(" ", "").replace(",", ".")
+    if not s:
+        return None
+    try:
+        x = float(s)
+    except ValueError:
+        raise ValueError("Невірне значення «%s» (%s)" % (v, name))
+    if not math.isfinite(x) or x < 0 or x > 1e9:
+        raise ValueError("Невірне значення «%s» (%s)" % (v, name))
+    return x
+
+
+def r2(v):
+    return math.floor(v * 100 + 0.5 + 1e-7) / 100
+
+
+def clean(data):
+    """Привести роботи, запчастини і ручні підсумки до чистого вигляду. Порожні рядки зникають."""
+    works, parts = [], []
+    for w in data.get("works") or []:
+        name = str(w.get("name") or "").strip()
+        price = num(w.get("price"), "ціна роботи")
+        if name or price:
+            qty = num(w.get("qty"), "кількість")
+            works.append({"name": name, "qty": 1 if qty is None else qty, "price": price})
+    for p in data.get("parts") or []:
+        name = str(p.get("name") or "").strip()
+        art = str(p.get("art") or "").strip()
+        buy, price = num(p.get("buy"), "закупівля"), num(p.get("price"), "ціна запчастини")
+        if name or art or buy or price:
+            qty = num(p.get("qty"), "кількість")
+            parts.append({"name": name, "art": art, "qty": 1 if qty is None else qty,
+                          "buy": buy, "price": price, "got": bool(p.get("got"))})
+    percent = num(data.get("percent"), "відсоток майстра")
+    if percent is None:
+        percent = DEFAULT_PERCENT
+    if percent > 100:
+        raise ValueError("Відсоток майстра не може бути більшим за 100")
+    src = data.get("over") or {}
+    over = {k: num(src.get(k), "підсумок") for k in OVERRIDES}
+    return {"works": works, "parts": parts, "percent": percent,
+            "over": {k: v for k, v in over.items() if v is not None}}
+
+
+def calculate(d):
+    """d - результат clean(). Ручне значення замінює розрахункове, далі рахуємо вже від нього."""
+    over = d["over"]
+    auto, eff = {}, {}
+
+    def put(key, value):
+        auto[key] = r2(value)
+        eff[key] = r2(over.get(key, value))
+
+    put("works_sum", sum(w["qty"] * (w["price"] or 0) for w in d["works"]))
+    put("parts_sum", sum(p["qty"] * (p["price"] or 0) for p in d["parts"]))
+    put("total", eff["works_sum"] + eff["parts_sum"])
+    put("master_pay", eff["works_sum"] * d["percent"] / 100)
+    buy = r2(sum(p["qty"] * (p["buy"] or 0) for p in d["parts"]))
+    return dict(eff, auto=auto, parts_buy=buy,
+                no_buy=sum(1 for p in d["parts"] if p["buy"] is None),
+                profit=r2(eff["total"] - buy - eff["master_pay"]))

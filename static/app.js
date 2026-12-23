@@ -1,0 +1,452 @@
+"use strict";
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+const money = (v) => (v || 0).toLocaleString("uk-UA", {maximumFractionDigits: 2}) + " ₴";
+const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const today = () => iso(new Date());
+const dm = (s) => s ? `${s.slice(8, 10)}.${s.slice(5, 7)}` : "";
+const dmy = (s) => s ? `${dm(s)}.${s.slice(0, 4)}` : "";
+const val = (v) => v == null ? "" : String(v).replace(".", ",");
+const plural = (n, a, b, c) => n % 10 === 1 && n % 100 !== 11 ? a : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? b : c;
+const cars = (n) => `${n} ${plural(n, "машина", "машини", "машин")}`;
+// та сама нормалізація, що norm() у server.py: «АА1234ВВ» знаходиться кирилицею і латиницею
+const LOOK = Object.fromEntries([..."авекмнорстухі"].map((c, i) => [c, "abekmhopctyxi"[i]]));
+const norm = (s) => String(s).toLowerCase().replace(/[ \-()+.]/g, "").replace(/[а-яіїєґ]/g, (c) => LOOK[c] || c);
+
+let S = null, archiveLimit = 20, seq = 0;
+const dlg = $("#dlg"), body = $("#dlgBody"), cfm = $("#cfm");
+const PAY = {none: "Не оплачено", part: "Передоплата", full: "Оплачено"};
+const statusName = (k) => k === "trash" ? "Кошик" : (S.statuses.find((s) => s[0] === k) || [])[1] || "";
+
+async function api(path, method = "GET", data) {
+  let r;
+  try {
+    r = await fetch("/api/" + path, {method, headers: method === "GET" ? {} : {"Content-Type": "application/json"},
+      body: method === "GET" ? undefined : JSON.stringify(data || {})});
+  } catch (e) { $("#offline").hidden = false; throw new Error("Немає зв'язку з CRM. Дані не збережено."); }
+  $("#offline").hidden = true;
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || "Помилка");
+  return j;
+}
+const attempt = async (fn) => { try { return await fn(); } catch (e) { await ask({title: "Не вдалося", text: e.message, ok: "Зрозуміло", only: true}); } };
+
+async function load() {
+  const n = ++seq;
+  const r = await api("state?" + new URLSearchParams({q: $("#q").value, limit: archiveLimit}));
+  if (n !== seq || drag?.active) return;
+  S = r;
+  render();
+}
+
+/* ---------- дошка ---------- */
+function card(o) {
+  const w = o.data.works, p = o.data.parts, got = p.filter((x) => x.got).length;
+  const active = !["closed", "archive"].includes(o.status);
+  const late = active && o.promised && o.promised < today();
+  const date = active ? (o.promised ? `<span class="${late ? "late" : ""}">${late ? "Прострочено з" : "Віддати"} ${dm(o.promised)}</span>` : "") : `<span>Закрито ${dm(o.closed_at)}</span>`;
+  const works = w.length ? `<ul>${w.slice(0, 4).map((x) => `<li>${esc(x.name)}</li>`).join("")}${w.length > 4 ? `<li>ще ${w.length - 4}</li>` : ""}</ul>`
+    : `<ul class="none"><li>${esc(o.complaint) || "Роботи ще не додано"}</li></ul>`;
+  return `<div class="card movable ${late ? "old" : ""}" data-id="${o.id}" role="button" tabindex="0">
+    <div class="no"><span>№ ${o.id} від ${dm(o.date_in)}</span>${date}</div>
+    <span class="t">${esc(o.car)}</span>
+    ${o.plate ? `<span class="plate">${esc(o.plate)}</span>` : ""}
+    ${o.vin ? `<span class="vin">VIN ${esc(o.vin)}</span>` : ""}
+    <span class="person">${esc(o.client) || "Клієнта не вказано"}${o.phone ? `<br>${esc(o.phone)}` : ""}</span>
+    ${works}
+    <div class="meta"><span>${o.master ? "Майстер: " + esc(o.master) : "Майстра не призначено"}</span>
+      ${p.length ? `<span class="${got < p.length ? "wait" : ""}">Запчастини ${got}/${p.length}</span>` : ""}</div>
+    <div class="meta"><span class="pay ${o.pay}">${PAY[o.pay]}${o.pay === "part" ? " " + money(o.prepaid) : ""}</span><span class="sum">${money(o.calc.total)}</span></div>
+    ${o.pay !== "full" && ["ready", "closed", "archive"].includes(o.status) ? `<button type="button" class="fin" data-paid>Позначити оплаченим</button>` : ""}
+  </div>`;
+}
+
+function render() {
+  $("#sto").textContent = S.settings.name || "СТО";
+  $("#demo").hidden = !S.demo;
+  $("#today").textContent = new Date().toLocaleDateString("uk-UA", {weekday: "long", day: "numeric", month: "long"});
+  $("#btnDebts").textContent = S.debt ? `Борги: ${money(S.debt)}` : "Борги";
+  const q = $("#q").value.split(/\s+/).map(norm);
+  const board = $("#board"), left = board.scrollLeft;
+  board.innerHTML = S.statuses.map(([key, label]) => {
+    const all = key === "archive" ? S.archive : S.orders.filter((o) => o.status === key);
+    const list = key === "archive" ? all : all.filter((o) => q.every((w) => o.search.includes(w)));
+    if (key === "closed") list.reverse();
+    const n = key === "archive" ? S.archive_count : list.length;
+    let info = "";
+    if (key.startsWith("post")) info = all.length ? (all.length > 1 ? `<span class="busy">На посту більше однієї машини</span>` : "") : "Пост вільний";
+    if (key === "closed" && all.length) info = `<button class="fin" data-archive>Перенести все в архів</button>`;
+    return `<section class="col ${key}" data-status="${key}"><div class="colhead"><div class="band"><span>${label}</span><span>${n}</span></div></div>
+      ${info ? `<div class="colsum">${info}</div>` : ""}${list.map(card).join("")}
+      ${key === "archive" && n > list.length ? `<button class="more" data-more>Показати ще</button>` : ""}</section>`;
+  }).join("");
+  board.scrollLeft = left;
+}
+const byId = (id) => S.orders.concat(S.archive).find((o) => o.id === +id);
+
+/* Перетягування. Миша: затиснути й тягнути. Телефон: потримати палець 0,3 с, потім тягнути. */
+let drag = null, muteClick = false;
+const colAt = (x, y) => document.elementFromPoint(x, y)?.closest(".col");
+function dragStart() {
+  const r = drag.card.getBoundingClientRect();
+  drag.dx = drag.x0 - r.left; drag.dy = drag.y0 - r.top;
+  drag.ghost = drag.card.cloneNode(true);
+  drag.ghost.classList.add("ghost");
+  drag.ghost.style.width = r.width + "px";
+  document.body.append(drag.ghost);
+  drag.card.classList.add("dragging");
+  document.body.classList.add("is-dragging");
+  drag.active = true;
+  drag.scroll = setInterval(() => {          // біля краю дошка прокручується сама
+    const b = $("#board"), r = b.getBoundingClientRect();
+    if (drag.x < r.left + 60) b.scrollLeft -= 14; else if (drag.x > r.right - 60) b.scrollLeft += 14;
+  }, 16);
+}
+function dragMove(x, y) {
+  drag.x = x; drag.y = y;
+  drag.ghost.style.transform = `translate(${x - drag.dx}px, ${y - drag.dy}px) rotate(2deg)`;
+  const col = colAt(x, y);
+  $$(".col").forEach((c) => c.classList.toggle("drop", c === col && c.dataset.status !== drag.status));
+}
+function dragEnd() {
+  if (!drag) return;
+  clearTimeout(drag.timer); clearInterval(drag.scroll);
+  drag.ghost?.remove();
+  drag.card.classList.remove("dragging");
+  document.body.classList.remove("is-dragging");
+  $$(".col.drop").forEach((c) => c.classList.remove("drop"));
+  drag = null;
+}
+document.addEventListener("pointerdown", (e) => {
+  const c = e.target.closest(".card");
+  if (!c || e.button !== 0 || drag || e.target.closest("button")) return;
+  const touch = e.pointerType === "touch";
+  drag = {card: c, id: c.dataset.id, status: c.closest(".col").dataset.status, pid: e.pointerId, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, touch};
+  if (touch) drag.timer = setTimeout(() => { if (drag && !drag.active) { dragStart(); dragMove(drag.x0, drag.y0); } }, 300);
+});
+document.addEventListener("pointermove", (e) => {
+  if (!drag || e.pointerId !== drag.pid) return;
+  if (!drag.active) {
+    const d = Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0);
+    if (drag.touch) { if (d > 8) dragEnd(); return; }
+    if (d < 5) return;
+    dragStart();
+  }
+  dragMove(e.clientX, e.clientY);
+});
+document.addEventListener("touchmove", (e) => { if (drag?.active) e.preventDefault(); }, {passive: false});
+document.addEventListener("pointerup", (e) => {
+  if (!drag || e.pointerId !== drag.pid) return;
+  if (!drag.active) return dragEnd();
+  const col = colAt(e.clientX, e.clientY), {id, status} = drag;
+  dragEnd();
+  muteClick = true; setTimeout(() => (muteClick = false), 0);
+  if (col && col.dataset.status !== status) attempt(async () => { await api(`orders/${id}/move`, "POST", {status: col.dataset.status}); await load(); });
+});
+document.addEventListener("pointercancel", dragEnd);
+document.addEventListener("click", (e) => { if (muteClick) { e.stopPropagation(); e.preventDefault(); } }, true);
+
+$("#board").addEventListener("click", async (e) => {
+  if (e.target.closest("[data-more]")) { archiveLimit += 20; return attempt(load); }
+  if (e.target.closest("[data-archive]")) {
+    if (await ask({title: "Перенести закриті в архів?", text: "Звіт і зарплата за період не зміняться: вони рахуються за датою закриття.", ok: "Перенести"}))
+      attempt(async () => { await api("archive_closed", "POST"); await load(); });
+    return;
+  }
+  const c = e.target.closest(".card");
+  if (!c) return;
+  if (e.target.closest("[data-paid]")) return attempt(async () => { await api(`orders/${c.dataset.id}/paid`, "POST"); await load(); });
+  openOrder(byId(c.dataset.id));
+});
+$("#board").addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.matches(".card")) openOrder(byId(e.target.dataset.id)); });
+
+/* ---------- вікна ---------- */
+let guard = null;
+function show(html, wide) {
+  guard = null;
+  body.innerHTML = html;
+  dlg.classList.toggle("wide", !!wide);
+  if (!dlg.open) dlg.showModal();
+  dlg.scrollTop = 0;
+}
+async function closeDlg() {
+  if (guard?.() && !(await ask({title: "Закрити без збереження?", text: "Зміни в замовленні буде втрачено.", ok: "Закрити", cancel: "Повернутися", danger: true}))) return;
+  dlg.close();
+}
+let downOut = false;
+dlg.addEventListener("pointerdown", (e) => { downOut = e.target === dlg; });
+dlg.addEventListener("click", (e) => { if ((e.target === dlg && downOut) || e.target.closest("[data-close]")) closeDlg(); });
+dlg.addEventListener("cancel", (e) => { e.preventDefault(); closeDlg(); });
+
+function ask({title, text, ok, cancel = "Скасувати", danger, only}) {
+  return new Promise((res) => {
+    cfm.innerHTML = `<div class="dlg"><h3 class="cfm-h">${esc(title)}</h3><div class="sub">${esc(text)}</div><div class="foot"><span></span><div>
+      ${only ? "" : `<button class="btn" data-a="0">${esc(cancel)}</button>`}<button class="btn ${danger ? "danger" : "primary"}" data-a="1">${esc(ok)}</button></div></div></div>`;
+    const done = (v) => { cfm.close(); res(v); };
+    cfm.onclick = (e) => { const b = e.target.closest("[data-a]"); if (b) done(b.dataset.a === "1"); };
+    cfm.oncancel = (e) => { e.preventDefault(); done(false); };
+    if (!cfm.open) cfm.showModal();
+  });
+}
+const head = (title, sub = "") => `<div class="dhead"><div><h2>${title}</h2><div class="sub">${sub}</div></div><button class="x" data-close aria-label="Закрити">×</button></div>`;
+
+/* ---------- замовлення-наряд ---------- */
+const field = (k, label, v, extra = "", cls = "") => `<label class="f ${cls}">${label}<input name="${k}" value="${esc(v)}" autocomplete="off" ${extra}></label>`;
+const AUTO = {works_sum: "Роботи, ₴", parts_sum: "Запчастини, ₴", total: "До сплати клієнтом, ₴", master_pay: "Зарплата майстра, ₴"};
+
+function openOrder(o) {
+  const isNew = !o;
+  o = o || {status: "yard", date_in: today(), pay: "none", data: {works: [], parts: [], over: {}, percent: null}};
+  const works = o.data.works.map((x) => ({...x})), parts = o.data.parts.map((x) => ({...x})), over = {...o.data.over};
+  if (!works.length) works.push({});
+  if (!parts.length) parts.push({});
+  const masters = S.settings.masters.map((m) => m.name);
+  if (o.master && !masters.includes(o.master)) masters.push(o.master);
+  const opt = (v, label, cur) => `<option value="${esc(v)}" ${v === (cur || "") ? "selected" : ""}>${esc(label)}</option>`;
+
+  show(`<form class="dlg" id="form" novalidate>
+    ${head(isNew ? "Нове замовлення-наряд" : `Замовлення-наряд № ${o.id}`, isNew ? "Почніть вводити держномер, VIN або клієнта: якщо машина вже була, дані підставляться" : "")}
+    <div class="grid4">
+      ${field("car", "Марка і модель", o.car, 'data-car', "span2")}
+      ${field("plate", "Держномер", o.plate, "data-car")}
+      ${field("year", "Рік випуску", o.year, 'inputmode="numeric"')}
+      ${field("vin", `<span>VIN <span id="vinHint"></span></span>`, o.vin, 'data-car maxlength="20"', "span2")}
+      ${field("mileage", "Пробіг, км", o.mileage, 'inputmode="numeric"')}
+      <label class="f">Статус<select name="status">${S.statuses.map(([k, l]) => opt(k, l, o.status)).join("")}</select></label>
+      ${field("client", "Клієнт", o.client, "data-car", "span2")}
+      ${field("phone", "Телефон", o.phone, 'data-car inputmode="tel"')}
+      <label class="f">Майстер<select name="master">${opt("", "Не призначено", o.master)}${masters.map((m) => opt(m, m, o.master)).join("")}</select></label>
+      ${field("date_in", "Дата надходження", o.date_in, 'type="date"')}
+      ${field("promised", "Обіцяли віддати", o.promised, 'type="date"')}
+      <label class="f span2">Що турбує клієнта<textarea name="complaint">${esc(o.complaint)}</textarea></label>
+    </div>
+    <div class="sechead"><h3 class="sec">Роботи</h3><button type="button" class="btn" data-add="works">+ Додати роботу</button></div>
+    <div class="tbl"><table class="lines"><thead><tr><th class="name">Назва</th><th class="n">Кількість</th><th class="n">Ціна, ₴</th><th class="n">Сума</th><th></th></tr></thead><tbody id="works"></tbody></table></div>
+    <div class="sechead"><h3 class="sec">Запчастини</h3><button type="button" class="btn" data-add="parts">+ Додати запчастину</button></div>
+    <div class="tbl"><table class="lines p"><thead><tr><th>Є</th><th class="name">Назва</th><th>Артикул</th><th class="n">Кількість</th><th class="n">Закупівля, ₴</th><th class="n">Клієнту, ₴</th><th class="n">Сума</th><th></th></tr></thead><tbody id="parts"></tbody></table></div>
+    <div class="totals dlg">
+      <div class="grid4">
+        ${Object.entries(AUTO).map(([k, l]) => `<div class="f"><span class="auto-h"><label for="a_${k}">${l}</label><button type="button" data-reset="${k}" hidden>за розрахунком</button></span><input id="a_${k}" data-auto="${k}" inputmode="decimal" autocomplete="off" class="${k === "total" ? "big" : ""}"></div>`).join("")}
+        ${field("percent", "Частка майстра від робіт, %", val(o.data.percent), 'inputmode="decimal"')}
+        <label class="f">Оплата<select name="pay">${Object.entries(PAY).map(([k, l]) => opt(k, l, o.pay)).join("")}</select></label>
+        ${field("prepaid", "Сума передоплати, ₴", o.prepaid ? val(o.prepaid) : "", 'inputmode="decimal"')}
+      </div>
+      <div class="profit" id="profit"></div>
+    </div>
+    <label class="f">Рекомендації клієнту (друкуються в наряді)<textarea name="notes">${esc(o.notes)}</textarea></label>
+    ${isNew ? "" : `<details id="extra"><summary>Інші візити цієї машини та рух замовлення</summary><div id="extraBody" class="sub">Завантаження…</div></details>`}
+    <div class="err" id="err" role="alert"></div>
+    <div class="foot"><div>${isNew ? "" : `<button type="button" class="btn ghost" id="del">Видалити</button>`}</div>
+      <div><button type="button" class="btn" id="prn">Зберегти і надрукувати</button><button class="btn primary">Зберегти</button></div></div>
+  </form>`, true);
+
+  const form = $("#form"), el = form.elements, lists = {works, parts};
+  const inp = (l, i, k, v, cls = "n", mode = "decimal") => `<td class="${cls === "n" ? "" : cls}"><input class="${cls === "n" ? "n" : ""}" data-l="${l}" data-i="${i}" data-k="${k}" value="${esc(mode === "decimal" ? val(v) : v)}" inputmode="${mode}" autocomplete="off" aria-label="${{name: "Назва", art: "Артикул", qty: "Кількість", buy: "Закупівля", price: "Ціна"}[k]}"></td>`;
+  function rows(l) {
+    $("#" + l).innerHTML = lists[l].map((x, i) => `<tr>${l === "parts" ? `<td><input type="checkbox" data-l="parts" data-i="${i}" data-k="got" ${x.got ? "checked" : ""} aria-label="Запчастина вже є"></td>` : ""}
+      ${inp(l, i, "name", x.name, "name", "text")}${l === "parts" ? inp(l, i, "art", x.art, "", "text") : ""}${inp(l, i, "qty", x.qty ?? 1)}
+      ${l === "parts" ? inp(l, i, "buy", x.buy) : ""}${inp(l, i, "price", x.price)}<td class="s" data-s="${l}${i}"></td>
+      <td><button type="button" class="rm" data-rm="${l}" data-i="${i}" aria-label="Прибрати рядок">×</button></td></tr>`).join("");
+  }
+  function collect() {
+    const d = {};
+    for (const k of ["car", "year", "plate", "vin", "mileage", "client", "phone", "master", "date_in", "promised", "complaint", "notes", "status", "pay", "prepaid"]) d[k] = el[k].value;
+    return {...d, rev: o.rev, data: {works, parts, over, percent: el.percent.value}};
+  }
+  const fnum = (v) => +String(v ?? "").replace(/[\s\u00a0]/g, "").replace(",", ".") || 0;
+  let calcSeq = 0;
+  async function recalc() {
+    for (const l of ["works", "parts"]) lists[l].forEach((x, i) => {
+      const q = x.qty === undefined || x.qty === "" ? 1 : fnum(x.qty);
+      $(`[data-s="${l}${i}"]`).textContent = money(q * fnum(x.price));
+    });
+    el.prepaid.closest(".f").hidden = el.pay.value !== "part";
+    const n = el.vin.value.trim().length;
+    $("#vinHint").textContent = n && n !== 17 ? `(${n} з 17 символів)` : "";
+    const s = ++calcSeq;
+    try {
+      const c = await api("calc", "POST", collect().data);
+      if (s !== calcSeq || !form.isConnected) return;
+      $("#err").textContent = "";
+      for (const k in AUTO) {
+        const f = $(`[data-auto="${k}"]`), manual = k in over;
+        if (document.activeElement !== f || !manual) f.value = val(c[k]);
+        f.classList.toggle("manual", manual);
+        const b = $(`[data-reset="${k}"]`);
+        b.hidden = !manual;
+        b.title = "Повернути " + money(c.auto[k]);
+      }
+      const paid = el.pay.value === "full" ? c.total : el.pay.value === "part" ? fnum(el.prepaid.value) : 0;
+      $("#profit").innerHTML = `<span>Залишок до оплати: <b>${money(Math.max(c.total - paid, 0))}</b></span><span>Закупівля запчастин: <b>${money(c.parts_buy)}</b></span>
+        <span>Прибуток СТО: <b class="${c.profit < 0 ? "neg" : ""}">${money(c.profit)}</b></span>${c.no_buy ? `<span class="late">Без ціни закупівлі: ${c.no_buy}. Прибуток завищений.</span>` : ""}`;
+    } catch (e) { if (s === calcSeq && form.isConnected) $("#err").textContent = e.message; }
+  }
+  const pctOf = (name) => S.settings.masters.find((m) => m.name === name)?.percent ?? 50;
+  if (isNew) el.percent.value = 50;
+  rows("works"); rows("parts"); recalc();
+  const start = JSON.stringify(collect());
+  guard = () => JSON.stringify(collect()) !== start;
+
+  function addRow(l) {
+    lists[l].push({}); rows(l); recalc();
+    $(`[data-l="${l}"][data-i="${lists[l].length - 1}"][data-k="name"]`).focus();
+  }
+  let sugTimer = null;
+  const noSug = () => { clearTimeout(sugTimer); $(".sugg", form)?.remove(); };
+  form.addEventListener("input", (e) => {
+    const t = e.target, d = t.dataset;
+    if (d.l) lists[d.l][d.i][d.k] = t.type === "checkbox" ? t.checked : t.value;
+    if (d.auto) { if (t.value.trim()) over[d.auto] = t.value; else delete over[d.auto]; }
+    if (t.name === "master" && t.value) el.percent.value = val(pctOf(t.value));
+    if ("car" in d) {
+      noSug();
+      if (isNew) sugTimer = setTimeout(async () => {
+        const r = await api("cars?" + new URLSearchParams({q: t.value})).catch(() => null);
+        if (!r?.cars.length || document.activeElement !== t) return;
+        $(".sugg", form)?.remove();
+        const box = document.createElement("div");
+        box.className = "sugg";
+        box.innerHTML = `<div class="sugg-h">Уже були на СТО</div>` + r.cars.map((c, i) => `<button type="button" class="si" data-c="${i}"><span class="si-t">${esc(c.car)} ${esc(c.plate)}</span><span class="si-m">${esc([c.client, c.phone].filter(Boolean).join(", "))}</span></button>`).join("");
+        box.onclick = (ev) => {
+          ev.preventDefault();
+          const b = ev.target.closest("[data-c]");
+          if (!b) return;
+          const c = r.cars[b.dataset.c];
+          for (const k of ["car", "year", "plate", "vin", "client", "phone"]) el[k].value = c[k];
+          el.mileage.placeholder = c.mileage ? `минулого разу ${c.mileage}` : "";
+          noSug(); recalc(); el.mileage.focus();
+        };
+        t.closest(".f").append(box);
+      }, 200);
+    }
+    recalc();
+  });
+  form.addEventListener("focusout", (e) => { if ("car" in e.target.dataset) setTimeout(() => { if (!document.activeElement?.closest(".sugg")) noSug(); }, 200); });
+  form.addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    if (b.dataset.add) addRow(b.dataset.add);
+    if (b.dataset.rm) { const l = b.dataset.rm; lists[l].splice(b.dataset.i, 1); if (!lists[l].length) lists[l].push({}); rows(l); recalc(); }
+    if (b.dataset.reset) { delete over[b.dataset.reset]; recalc(); }
+  });
+  form.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" || e.target.matches("textarea,button")) return;
+    e.preventDefault();                       // Enter у списку додає рядок, а не зберігає наряд
+    if (e.target.dataset.l) addRow(e.target.dataset.l);
+  });
+  let saving = false;
+  async function save(print) {
+    if (saving) return;
+    saving = true;
+    try {
+      const r = isNew ? await api("orders", "POST", collect()) : await api("orders/" + o.id, "PUT", collect());
+      guard = null; dlg.close();
+      await load();
+      if (print) printOrder(r);
+    } catch (e) { $("#err").textContent = e.message; $("#err").scrollIntoView({block: "center"}); }
+    saving = false;
+  }
+  form.addEventListener("submit", (e) => { e.preventDefault(); save(false); });
+  $("#prn").onclick = () => save(true);
+  if (isNew) return;
+  $("#del").onclick = async () => {
+    if (await ask({title: "Видалити замовлення?", text: "Воно потрапить у кошик, звідти його можна повернути.", ok: "Видалити", danger: true}))
+      attempt(async () => { await api("orders/" + o.id, "DELETE"); guard = null; dlg.close(); await load(); });
+  };
+  $("#extra").addEventListener("toggle", async () => {
+    const r = await attempt(() => api(`orders/${o.id}/extra`));
+    if (!r || !form.isConnected) return;
+    $("#extraBody").innerHTML = (r.visits.length ? r.visits.map((v) => `<div class="vis"><b>${dmy(v.date_in)}</b>, № ${v.id}${v.mileage ? `, ${esc(v.mileage)} км` : ""}, ${money(v.calc.total)}<br>${esc(v.data.works.concat(v.data.parts).map((x) => x.name).join("; "))}</div>`).join("") : `<div class="vis">Інших візитів цієї машини немає.</div>`)
+      + r.history.map((h) => `<div>${dm(h.at)} ${h.at.slice(11, 16)}: ${statusName(h.status_to)}</div>`).join("");
+  });
+}
+
+/* ---------- друк: лише те, що має бачити клієнт ---------- */
+function printOrder(o) {
+  const st = S.settings, c = o.calc, table = (title, list) => list.length ? `<h2>${title}</h2><table><thead><tr><th>№</th><th>Назва</th><th class="r">К-сть</th><th class="r">Ціна</th><th class="r">Сума</th></tr></thead><tbody>
+    ${list.map((x, i) => `<tr><td>${i + 1}</td><td>${esc([x.name, x.art].filter(Boolean).join(", "))}</td><td class="r">${val(x.qty)}</td><td class="r">${money(x.price)}</td><td class="r">${money(x.qty * (x.price || 0))}</td></tr>`).join("")}</tbody></table>` : "";
+  const paid = o.pay === "full" ? c.total : o.pay === "part" ? o.prepaid : 0, diff = c.works_sum + c.parts_sum - c.total;
+  const row = (l, v) => v ? `<div><b>${l}:</b> ${esc(v)}</div>` : "";
+  $("#print").innerHTML = `<b>${esc(st.name)}</b><div>${esc([st.address, st.phone].filter(Boolean).join(", "))}</div>
+    <h1>Замовлення-наряд № ${o.id} від ${dmy(o.date_in)}</h1>
+    <div class="two">${row("Автомобіль", [o.car, o.year].filter(Boolean).join(", "))}${row("Клієнт", o.client)}${row("Держномер", o.plate)}${row("Телефон", o.phone)}${row("VIN", o.vin)}${row("Майстер", o.master)}${row("Пробіг, км", o.mileage)}${row("Дата видачі", dmy(o.promised))}</div>
+    ${o.complaint ? `<h2>Причина звернення</h2>${esc(o.complaint)}` : ""}
+    ${table("Роботи", o.data.works)}${table("Запчастини", o.data.parts)}
+    <div class="tot"><div><span>Роботи</span><span>${money(c.works_sum)}</span></div><div><span>Запчастини</span><span>${money(c.parts_sum)}</span></div>
+      ${diff > 0.004 ? `<div><span>Знижка</span><span>${money(diff)}</span></div>` : ""}
+      <div class="g"><span>Разом</span><span>${money(c.total)}</span></div>
+      ${paid ? `<div><span>Сплачено</span><span>${money(paid)}</span></div><div><span>Залишок</span><span>${money(Math.max(c.total - paid, 0))}</span></div>` : ""}</div>
+    ${o.notes ? `<h2>Рекомендації</h2>${esc(o.notes)}` : ""}
+    <div class="sign"><div>Виконавець</div><div>Замовник</div></div>`;
+  window.print();
+}
+
+/* ---------- звіт, борги, кошик, налаштування ---------- */
+function openReport() {
+  const n = new Date(), mon = new Date(n.getFullYear(), n.getMonth(), n.getDate() - (n.getDay() + 6) % 7);
+  const ranges = {week: [mon, n], prev: [new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() - 7), new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() - 1)], month: [new Date(n.getFullYear(), n.getMonth(), 1), n]};
+  show(`<div class="dlg">${head("Звіт і зарплата", "Замовлення, закриті за вибраний період")}
+    <div class="range"><label>з <input type="date" id="from"></label><label>по <input type="date" id="to"></label>
+    <button class="btn" data-r="week">Цей тиждень</button><button class="btn" data-r="prev">Минулий тиждень</button><button class="btn" data-r="month">Цей місяць</button></div><div id="rep"></div></div>`, true);
+  const run = async () => {
+    try {
+      const r = await api("report?" + new URLSearchParams({from: $("#from").value, to: $("#to").value})), s = r.sum;
+      $("#rep").innerHTML = !r.orders.length ? `<div class="sub">За цей період закритих замовлень немає.</div>` : `<div class="dlg" style="padding:0">
+        <div class="stats"><div class="st acc"><span>Прибуток СТО</span><b>${money(s.profit)}</b></div><div class="st"><span>Виручка (${cars(r.orders.length)})</span><b>${money(s.total)}</b></div>
+        <div class="st"><span>Закупівля запчастин</span><b>${money(s.parts_buy)}</b></div><div class="st"><span>Зарплата майстрів</span><b>${money(s.master_pay)}</b></div></div>
+        <div class="tbl"><table><thead><tr><th>Майстер</th><th class="r">Машин</th><th class="r">Робіт на суму</th><th class="r">До виплати</th></tr></thead><tbody>
+        ${r.masters.map((m) => `<tr><td>${esc(m.name) || "Не призначено"}</td><td class="r">${m.count}</td><td class="r">${money(m.works_sum)}</td><td class="r"><b>${money(m.master_pay)}</b></td></tr>`).join("")}</tbody></table></div>
+        <div class="tbl"><table><thead><tr><th>№</th><th>Закрито</th><th>Авто</th><th>Майстер</th><th class="r">Роботи</th><th class="r">Запчастини</th><th class="r">Разом</th><th class="r">Майстру</th><th class="r">Прибуток</th></tr></thead><tbody>
+        ${r.orders.map((o) => `<tr><td>${o.id}</td><td>${dm(o.closed_at)}</td><td>${esc(o.car)} ${esc(o.plate)}</td><td>${esc(o.master)}</td>${["works_sum", "parts_sum", "total", "master_pay", "profit"].map((k) => `<td class="r">${money(o.calc[k])}</td>`).join("")}</tr>`).join("")}</tbody></table></div></div>`;
+    } catch (e) { $("#rep").innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+  };
+  const set = (k) => { $("#from").value = iso(ranges[k][0]); $("#to").value = iso(ranges[k][1]); run(); };
+  $$("[data-r]", body).forEach((b) => (b.onclick = () => set(b.dataset.r)));
+  $("#from").onchange = $("#to").onchange = run;
+  set("week");
+}
+const line = (o, right) => `<div class="line"><div><b>№ ${o.id} ${esc(o.car)} ${esc(o.plate)}</b><div class="sub">${esc([o.client, o.phone].filter(Boolean).join(", "))}</div></div><div class="dsum">${right}</div></div>`;
+async function openDebts() {
+  const r = await attempt(() => api("debts"));
+  if (!r) return;
+  show(`<div class="dlg">${head("Борги клієнтів", "Готові та видані машини, за які ще не розрахувалися повністю")}
+    ${r.orders.map((o) => line(o, `<b class="owe">${money(o.debt)}</b><button class="btn" data-p="${o.id}">Оплачено</button>`)).join("") || `<div class="sub">Боргів немає.</div>`}</div>`);
+  $$("[data-p]", body).forEach((b) => (b.onclick = () => attempt(async () => { await api(`orders/${b.dataset.p}/paid`, "POST"); await load(); await openDebts(); })));
+}
+async function openTrash() {
+  const r = await attempt(() => api("trash"));
+  if (!r) return;
+  show(`<div class="dlg">${head("Кошик")}${r.orders.map((o) => line(o, `<button class="btn" data-b="${o.id}">Повернути</button>`)).join("") || `<div class="sub">Кошик порожній.</div>`}</div>`);
+  $$("[data-b]", body).forEach((b) => (b.onclick = () => attempt(async () => { await api(`orders/${b.dataset.b}/restore`, "POST"); await load(); await openTrash(); })));
+}
+function openSettings() {
+  const s = S.settings, ms = s.masters.map((m) => ({...m}));
+  show(`<form class="dlg" id="set">${head("Налаштування", "Назва, адреса і телефон друкуються в замовленні-наряді")}
+    <div class="grid2">${field("name", "Назва СТО", s.name)}${field("phone", "Телефон", s.phone)}${field("address", "Адреса", s.address, "", "full")}</div>
+    <div class="sechead"><h3 class="sec">Майстри</h3><button type="button" class="btn" id="addM">+ Додати майстра</button></div>
+    <table class="lines"><thead><tr><th>Ім'я</th><th class="n">Частка від робіт, %</th><th></th></tr></thead><tbody id="ms"></tbody></table>
+    <div class="err" id="err" role="alert"></div><div class="foot"><span></span><div><button class="btn primary">Зберегти</button></div></div></form>`);
+  const draw = () => { $("#ms").innerHTML = ms.map((m, i) => `<tr><td><input data-i="${i}" data-k="name" value="${esc(m.name)}" aria-label="Ім'я"></td><td><input class="n" data-i="${i}" data-k="percent" value="${val(m.percent)}" inputmode="decimal" aria-label="Відсоток"></td><td><button type="button" class="rm" data-i="${i}" aria-label="Прибрати майстра">×</button></td></tr>`).join(""); };
+  draw();
+  $("#addM").onclick = () => { ms.push({name: "", percent: 50}); draw(); };
+  $("#ms").oninput = (e) => { ms[e.target.dataset.i][e.target.dataset.k] = e.target.value; };
+  $("#ms").onclick = (e) => { const b = e.target.closest(".rm"); if (b) { ms.splice(b.dataset.i, 1); draw(); } };
+  $("#set").onsubmit = async (e) => {
+    e.preventDefault();
+    const f = e.target.elements;
+    try { await api("settings", "PUT", {name: f.name.value, phone: f.phone.value, address: f.address.value, masters: ms}); dlg.close(); await load(); }
+    catch (err) { $("#err").textContent = err.message; }
+  };
+}
+
+let qTimer = null;
+$("#q").addEventListener("input", () => { archiveLimit = 20; if (S) render(); clearTimeout(qTimer); qTimer = setTimeout(() => attempt(load), 200); });
+$("#btnNew").onclick = () => S && openOrder(null);
+$("#btnReport").onclick = openReport;
+$("#btnDebts").onclick = openDebts;
+$("#btnTrash").onclick = openTrash;
+$("#btnSettings").onclick = () => S && openSettings();
+load().catch((e) => { $("#offline").hidden = false; });
+// зміни з іншого вікна підтягуються самі
+setInterval(() => { if (!dlg.open && !cfm.open && !drag && !document.hidden) load().catch(() => {}); }, 15000);

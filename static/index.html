@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CRM СТО</title>
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="app">
+<header class="hello">
+  <div>
+    <h1 id="sto">СТО</h1>
+    <div class="sub" id="today"></div>
+  </div>
+  <label class="search">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
+    <input id="q" type="search" placeholder="Модель, VIN, держномер, клієнт або телефон" aria-label="Пошук замовлень">
+  </label>
+  <nav class="actions">
+    <button class="btn" id="btnReport">Звіт і зарплата</button>
+    <button class="btn" id="btnDebts">Борги</button>
+    <button class="btn" id="btnTrash">Кошик</button>
+    <button class="btn" id="btnSettings">Налаштування</button>
+    <button class="btn primary" id="btnNew">+ Нове замовлення</button>
+  </nav>
+</header>
+<div class="banner" id="demo" hidden>Демо-режим: усі клієнти та машини вигадані.</div>
+<div class="banner bad" id="offline" hidden>Немає зв'язку з CRM. Перевірте, чи запущена програма.</div>
+<main class="board" id="board"></main>
+</div>
+<dialog id="dlg"><div id="dlgBody"></div></dialog>
+<dialog id="cfm" class="cfm"></dialog>
+<div id="print"></div>
+<script src="app.js"></script>
+</body>
+</html>
