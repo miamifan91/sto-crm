@@ -245,8 +245,8 @@ def api_trash():
 
 
 def api_debts():
-    """Борги рахуємо для машин, які готові або вже видані."""
-    rows = con.execute("SELECT * FROM orders WHERE status IN ('ready','closed','archive') AND pay!='full' ORDER BY id")
+    """Борг - усе, що ще не сплачено, у будь-якій колонці. Кошик не рахуємо."""
+    rows = con.execute("SELECT * FROM orders WHERE status!='trash' AND pay!='full' ORDER BY id")
     return {"orders": [o for o in map(out, rows) if o["debt"] > 0]}
 
 

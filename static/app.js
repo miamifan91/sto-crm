@@ -433,12 +433,12 @@ function openReport() {
   $("#prnRep").onclick = () => shown && printReport(shown);
   set("week");
 }
-const line = (o, right) => `<div class="line"><div><b>№ ${o.id} ${esc(o.car)} ${esc(o.plate)}</b><div class="sub">${esc([o.client, o.phone].filter(Boolean).join(", "))}</div></div><div class="dsum">${right}</div></div>`;
+const line = (o, right, note = "") => `<div class="line"><div><b>№ ${o.id} ${esc(o.car)} ${esc(o.plate)}</b><div class="sub">${esc([o.client, o.phone].filter(Boolean).join(", "))}</div>${note ? `<div class="sub">${esc(note)}</div>` : ""}</div><div class="dsum">${right}</div></div>`;
 async function openDebts() {
   const r = await attempt(() => api("debts"));
   if (!r) return;
-  show(`<div class="dlg">${head("Борги клієнтів", "Готові та видані машини, за які ще не розрахувалися повністю")}
-    ${r.orders.map((o) => line(o, `<b class="owe">${money(o.debt)}</b><button class="btn" data-p="${o.id}">Оплачено</button>`)).join("") || `<div class="sub">Боргів немає.</div>`}</div>`);
+  show(`<div class="dlg">${head("Борги клієнтів", "Усі машини, за які ще не розрахувалися повністю")}
+    ${r.orders.map((o) => line(o, `<b class="owe">${money(o.debt)}</b><button class="btn" data-p="${o.id}">Оплачено</button>`, statusName(o.status) + (o.pay === "part" ? `, передоплата ${money(o.prepaid)} з ${money(o.calc.total)}` : ""))).join("") || `<div class="sub">Боргів немає.</div>`}</div>`);
   $$("[data-p]", body).forEach((b) => (b.onclick = () => attempt(async () => { await api(`orders/${b.dataset.p}/paid`, "POST"); await load(); await openDebts(); })));
 }
 async function openTrash() {
