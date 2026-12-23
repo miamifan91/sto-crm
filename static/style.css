@@ -322,6 +322,10 @@ details summary{cursor:pointer;color:var(--accent2);font-size:13px}
   #print table{border-collapse:collapse}
   #print th,#print td,#print thead th{border:1px solid #888;padding:4px 7px;background:#fff;color:#000;font-size:12px;text-transform:none;letter-spacing:0}
   #print tr{break-inside:avoid}
+  #print .sumrow td{font-weight:700}
+  #print .sig{width:28%}
+  #print .rep-t th,#print .rep-t td{font-size:10.5px;padding:3px 5px}
+  #print .rep-t .r{white-space:nowrap}
   #print .tot{margin:12px 0 0 auto;width:270px}
   #print .tot div{display:flex;justify-content:space-between;padding:2px 0}
   #print .tot .g{font-size:15px;font-weight:700;border-top:1px solid #000}

@@ -382,16 +382,38 @@ function printOrder(o) {
   window.print();
 }
 
+/* Звіт для власника: тут є закупівля і прибуток, клієнту його не дають */
+function printReport(r) {
+  const s = r.sum, cols = ["works_sum", "parts_sum", "total", "parts_buy", "master_pay", "profit"];
+  const cells = (c) => cols.map((k) => `<td class="r">${money(c[k])}</td>`).join("");
+  $("#print").innerHTML = `<b>${esc(S.settings.name)}</b>
+    <h1>Звіт і зарплата за ${r.from === r.to ? dmy(r.from) : `${dmy(r.from)} - ${dmy(r.to)}`}</h1>
+    <h2>Зарплата майстрів</h2><table><thead><tr><th>Майстер</th><th class="r">Машин</th><th class="r">Робіт на суму</th><th class="r">До виплати</th><th class="sig">Підпис</th></tr></thead><tbody>
+    ${r.masters.map((m) => `<tr><td>${esc(m.name) || "Не призначено"}</td><td class="r">${m.count}</td><td class="r">${money(m.works_sum)}</td><td class="r"><b>${money(m.master_pay)}</b></td><td></td></tr>`).join("")}
+    <tr class="sumrow"><td>Разом</td><td class="r">${r.orders.length}</td><td class="r">${money(s.works_sum)}</td><td class="r">${money(s.master_pay)}</td><td></td></tr></tbody></table>
+    <h2>Закриті замовлення</h2><table class="rep-t"><thead><tr><th>№</th><th>Закрито</th><th>Авто</th><th>Майстер</th><th class="r">Роботи</th><th class="r">Запчас&shy;тини</th><th class="r">Разом</th><th class="r">Закупівля</th><th class="r">Майстру</th><th class="r">Прибуток</th></tr></thead><tbody>
+    ${r.orders.map((o) => `<tr><td>${o.id}</td><td>${dm(o.closed_at)}</td><td>${esc(o.car)} ${esc(o.plate)}</td><td>${esc(o.master)}</td>${cells(o.calc)}</tr>`).join("")}
+    <tr class="sumrow"><td colspan="4">Разом</td>${cells(s)}</tr></tbody></table>
+    <div class="tot"><div><span>Виручка</span><span>${money(s.total)}</span></div><div><span>Закупівля запчастин</span><span>${money(s.parts_buy)}</span></div>
+      <div><span>Зарплата майстрів</span><span>${money(s.master_pay)}</span></div><div class="g"><span>Прибуток СТО</span><span>${money(s.profit)}</span></div></div>`;
+  window.print();
+}
+
 /* ---------- звіт, борги, кошик, налаштування ---------- */
 function openReport() {
   const n = new Date(), mon = new Date(n.getFullYear(), n.getMonth(), n.getDate() - (n.getDay() + 6) % 7);
   const ranges = {week: [mon, n], prev: [new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() - 7), new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() - 1)], month: [new Date(n.getFullYear(), n.getMonth(), 1), n]};
   show(`<div class="dlg">${head("Звіт і зарплата", "Замовлення, закриті за вибраний період")}
     <div class="range"><label>з <input type="date" id="from"></label><label>по <input type="date" id="to"></label>
-    <button class="btn" data-r="week">Цей тиждень</button><button class="btn" data-r="prev">Минулий тиждень</button><button class="btn" data-r="month">Цей місяць</button></div><div id="rep"></div></div>`, true);
+    <button class="btn" data-r="week">Цей тиждень</button><button class="btn" data-r="prev">Минулий тиждень</button><button class="btn" data-r="month">Цей місяць</button><button class="btn primary" id="prnRep" disabled>Надрукувати</button></div><div id="rep"></div></div>`, true);
+  let shown = null, runSeq = 0;               // друкується саме той звіт, який зараз на екрані
   const run = async () => {
+    const n = ++runSeq;
+    shown = null; $("#prnRep").disabled = true;
     try {
       const r = await api("report?" + new URLSearchParams({from: $("#from").value, to: $("#to").value})), s = r.sum;
+      if (n !== runSeq || !$("#rep")) return;
+      shown = r; $("#prnRep").disabled = !r.orders.length;
       $("#rep").innerHTML = !r.orders.length ? `<div class="sub">За цей період закритих замовлень немає.</div>` : `<div class="dlg" style="padding:0">
         <div class="stats"><div class="st acc"><span>Прибуток СТО</span><b>${money(s.profit)}</b></div><div class="st"><span>Виручка (${cars(r.orders.length)})</span><b>${money(s.total)}</b></div>
         <div class="st"><span>Закупівля запчастин</span><b>${money(s.parts_buy)}</b></div><div class="st"><span>Зарплата майстрів</span><b>${money(s.master_pay)}</b></div></div>
@@ -399,11 +421,12 @@ function openReport() {
         ${r.masters.map((m) => `<tr><td>${esc(m.name) || "Не призначено"}</td><td class="r">${m.count}</td><td class="r">${money(m.works_sum)}</td><td class="r"><b>${money(m.master_pay)}</b></td></tr>`).join("")}</tbody></table></div>
         <div class="tbl"><table><thead><tr><th>№</th><th>Закрито</th><th>Авто</th><th>Майстер</th><th class="r">Роботи</th><th class="r">Запчастини</th><th class="r">Разом</th><th class="r">Майстру</th><th class="r">Прибуток</th></tr></thead><tbody>
         ${r.orders.map((o) => `<tr><td>${o.id}</td><td>${dm(o.closed_at)}</td><td>${esc(o.car)} ${esc(o.plate)}</td><td>${esc(o.master)}</td>${["works_sum", "parts_sum", "total", "master_pay", "profit"].map((k) => `<td class="r">${money(o.calc[k])}</td>`).join("")}</tr>`).join("")}</tbody></table></div></div>`;
-    } catch (e) { $("#rep").innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+    } catch (e) { if (n === runSeq && $("#rep")) $("#rep").innerHTML = `<div class="err">${esc(e.message)}</div>`; }
   };
   const set = (k) => { $("#from").value = iso(ranges[k][0]); $("#to").value = iso(ranges[k][1]); run(); };
   $$("[data-r]", body).forEach((b) => (b.onclick = () => set(b.dataset.r)));
   $("#from").onchange = $("#to").onchange = run;
+  $("#prnRep").onclick = () => shown && printReport(shown);
   set("week");
 }
 const line = (o, right) => `<div class="line"><div><b>№ ${o.id} ${esc(o.car)} ${esc(o.plate)}</b><div class="sub">${esc([o.client, o.phone].filter(Boolean).join(", "))}</div></div><div class="dsum">${right}</div></div>`;
