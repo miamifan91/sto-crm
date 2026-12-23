@@ -71,6 +71,8 @@ function render() {
   $("#ver").textContent = "Версія " + S.version;
   $("#today").textContent = new Date().toLocaleDateString("uk-UA", {weekday: "long", day: "numeric", month: "long"});
   $("#btnDebts").textContent = S.debt ? `Борги: ${money(S.debt)}` : "Борги";
+  const wait = waiting().reduce((n, o) => n + missing(o).length, 0);
+  $("#btnParts").textContent = wait ? `Запчастини: ${wait}` : "Запчастини";
   const q = $("#q").value.split(/\s+/).map(norm);
   const board = $("#board"), left = board.scrollLeft;
   board.innerHTML = S.statuses.map(([key, label]) => {
@@ -87,6 +89,9 @@ function render() {
   }).join("");
   board.scrollLeft = left;
 }
+/* Машини, які ще на СТО і чекають хоч на одну запчастину */
+const missing = (o) => o.data.parts.filter((p) => !p.got);
+const waiting = () => S.orders.filter((o) => o.status !== "closed" && missing(o).length);
 const byId = (id) => S.orders.concat(S.archive).find((o) => o.id === +id);
 
 /* Перетягування. Миша: затиснути й тягнути. Телефон: потримати палець 0,3 с, потім тягнути. */
@@ -441,6 +446,39 @@ async function openDebts() {
     ${r.orders.map((o) => line(o, `<b class="owe">${money(o.debt)}</b><button class="btn" data-p="${o.id}">Оплачено</button>`, statusName(o.status) + (o.pay === "part" ? `, передоплата ${money(o.prepaid)} з ${money(o.calc.total)}` : ""))).join("") || `<div class="sub">Боргів немає.</div>`}</div>`);
   $$("[data-p]", body).forEach((b) => (b.onclick = () => attempt(async () => { await api(`orders/${b.dataset.p}/paid`, "POST"); await load(); await openDebts(); })));
 }
+function openParts() {
+  // позначені рядки лишаються на екрані, доки вікно відкрите: помилкову позначку можна зняти
+  let list = waiting().map((o) => ({id: o.id, rows: o.data.parts.map((p, i) => i).filter((i) => !o.data.parts[i].got)}));
+  let busy = false;
+  const draw = () => {
+    const left = list.reduce((n, g) => n + g.rows.filter((i) => !byId(g.id).data.parts[i].got).length, 0);
+    $("#partsSub").textContent = left ? `Ще не отримано: ${left}. Позначте деталь, коли вона приїхала` : "Усі запчастини отримано";
+    $("#partsList").innerHTML = list.map((g) => {
+      const o = byId(g.id), done = !missing(o).length;
+      return `<section class="pgroup"><div class="pg-h"><b>№ ${o.id} ${esc(o.car)} ${esc(o.plate)}</b><span class="sub">${esc([statusName(o.status), o.master && "майстер " + o.master, o.promised && "віддати " + dm(o.promised)].filter(Boolean).join(", "))}</span></div>
+        ${g.rows.map((i) => { const p = o.data.parts[i]; return `<label class="prow ${p.got ? "got" : ""}"><input type="checkbox" data-o="${o.id}" data-i="${i}" ${p.got ? "checked" : ""}><span class="pn">${esc(p.name) || "Без назви"}${p.art ? `<span class="sub">${esc(p.art)}</span>` : ""}</span><span>${val(p.qty)} шт</span></label>`; }).join("")}
+        ${done ? `<div class="pdone">Усі запчастини для цієї машини є</div>` : ""}</section>`;
+    }).join("");
+  };
+  show(`<div class="dlg">${head("Очікувані запчастини", `<span id="partsSub"></span>`)}<div id="partsList" class="plist"></div></div>`);
+  draw();
+  $("#partsList").onchange = async (e) => {
+    const {o: id, i} = e.target.dataset, o = byId(id);
+    if (busy || !o) return draw();
+    busy = true;
+    try {
+      const r = await api(`orders/${id}/got`, "POST", {index: +i, got: e.target.checked, rev: o.rev});
+      S.orders = S.orders.map((x) => (x.id === r.id ? r : x));
+      render(); draw();
+      $(`#partsList [data-o="${id}"][data-i="${i}"]`)?.focus();
+    } catch (err) {
+      await ask({title: "Не вдалося", text: err.message, ok: "Зрозуміло", only: true});
+      await load().catch(() => {});
+      openParts();
+    }
+    busy = false;
+  };
+}
 async function openTrash() {
   const r = await attempt(() => api("trash"));
   if (!r) return;
@@ -539,6 +577,7 @@ $("#q").addEventListener("input", () => { archiveLimit = 20; if (S) render(); cl
 $("#btnNew").onclick = () => S && openOrder(null);
 $("#btnReport").onclick = openReport;
 $("#btnDebts").onclick = openDebts;
+$("#btnParts").onclick = () => S && openParts();
 $("#btnTrash").onclick = openTrash;
 $("#btnUpd").onclick = openUpdate;
 $("#btnBug").onclick = openBug;

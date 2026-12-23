@@ -224,6 +224,19 @@ def api_paid(oid, body):
     return out(get(oid))
 
 
+def api_got(oid, body):
+    """Позначити одну запчастину наряду отриманою або зняти позначку."""
+    r = get(oid)
+    data = json.loads(r["data"])
+    i = body.get("index")
+    if r["status"] == "trash" or body.get("rev") != r["rev"] or type(i) is not int or not 0 <= i < len(data["parts"]):
+        raise Conflict("Це замовлення щойно змінили в іншому вікні. Список оновлено, перевірте його.")
+    data["parts"][i]["got"] = bool(body.get("got"))
+    con.execute("UPDATE orders SET data=?, updated_at=?, rev=rev+1 WHERE id=?",
+                (json.dumps(data, ensure_ascii=False), now(), oid))
+    return out(get(oid))
+
+
 def api_delete(oid):
     r = get(oid)
     if r["status"] != "trash":
@@ -335,8 +348,8 @@ def route(method, path, q, body):
             return api_delete(oid)
         if len(p) == 3 and method == "GET" and p[2] == "extra":
             return api_extra(oid)
-        if len(p) == 3 and method == "POST" and p[2] in ("move", "paid", "restore"):
-            return {"move": api_move, "paid": api_paid, "restore": api_restore}[p[2]](oid, body)
+        if len(p) == 3 and method == "POST" and p[2] in ("move", "paid", "got", "restore"):
+            return {"move": api_move, "paid": api_paid, "got": api_got, "restore": api_restore}[p[2]](oid, body)
     raise KeyError
 
 
