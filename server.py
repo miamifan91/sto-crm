@@ -382,7 +382,7 @@ class Handler(BaseHTTPRequestHandler):
             q = {k: v[0] for k, v in parse_qs(u.query).items()}
             if u.path == "/api/update":              # мережа може бути повільною, базу не блокуємо
                 if self.command == "GET":
-                    return self.reply_json(200, updater.check())
+                    return self.reply_json(200, updater.check(force="force=1" in u.query))
                 self.reply_json(200, updater.install(lambda: backup("before_%s.db" % updater.VERSION)))
                 threading.Timer(0.5, restart).start()
                 return

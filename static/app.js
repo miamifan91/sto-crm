@@ -453,7 +453,14 @@ function openSettings() {
     <div class="grid2">${field("name", "Назва СТО", s.name)}${field("phone", "Телефон", s.phone)}${field("address", "Адреса", s.address, "", "full")}</div>
     <div class="sechead"><h3 class="sec">Майстри</h3><button type="button" class="btn" id="addM">+ Додати майстра</button></div>
     <table class="lines"><thead><tr><th>Ім'я</th><th class="n">Частка від робіт, %</th><th></th></tr></thead><tbody id="ms"></tbody></table>
-    <div class="err" id="err" role="alert"></div><div class="foot"><span></span><div><button class="btn primary">Зберегти</button></div></div></form>`);
+    <div class="err" id="err" role="alert"></div><div class="foot"><div>${UPD?.enabled ? `<button type="button" class="btn" id="chk">Перевірити оновлення</button>` : ""}<span class="sub" id="chkMsg" role="status"></span></div><div><button class="btn primary">Зберегти</button></div></div></form>`);
+  if ($("#chk")) $("#chk").onclick = async () => {
+    $("#chk").disabled = true; $("#chkMsg").textContent = "Перевіряю…";
+    await checkUpdate(true);
+    if (!$("#chk")) return;
+    $("#chk").disabled = false;
+    $("#chkMsg").textContent = !UPD || UPD.error ? "Не вдалося перевірити. Чи є інтернет?" : UPD.available ? `Є версія ${UPD.available}: кнопка оновлення вгорі сторінки` : `Версія ${UPD.version} найновіша`;
+  };
   const draw = () => { $("#ms").innerHTML = ms.map((m, i) => `<tr><td><input data-i="${i}" data-k="name" value="${esc(m.name)}" aria-label="Ім'я"></td><td><input class="n" data-i="${i}" data-k="percent" value="${val(m.percent)}" inputmode="decimal" aria-label="Відсоток"></td><td><button type="button" class="rm" data-i="${i}" aria-label="Прибрати майстра">×</button></td></tr>`).join(""); };
   draw();
   $("#addM").onclick = () => { ms.push({name: "", percent: 50}); draw(); };
@@ -469,8 +476,8 @@ function openSettings() {
 
 /* ---------- оновлення ---------- */
 let UPD = null;
-async function checkUpdate() {
-  UPD = await api("update").catch(() => null);
+async function checkUpdate(force) {
+  UPD = await api("update" + (force === true ? "?force=1" : "")).catch(() => null);
   $("#btnUpd").hidden = !UPD?.available;
   if (UPD?.available) $("#btnUpd").textContent = "Оновити до " + UPD.available;
 }
