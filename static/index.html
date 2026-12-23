@@ -13,12 +13,14 @@
   <div>
     <h1 id="sto">СТО</h1>
     <div class="sub" id="today"></div>
+    <div class="sub ver"><span id="ver"></span><button type="button" id="btnBug">Повідомити про проблему</button></div>
   </div>
   <label class="search">
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
     <input id="q" type="search" placeholder="Модель, VIN, держномер, клієнт або телефон" aria-label="Пошук замовлень">
   </label>
   <nav class="actions">
+    <button class="btn upd" id="btnUpd" hidden></button>
     <button class="btn" id="btnReport">Звіт і зарплата</button>
     <button class="btn" id="btnDebts">Борги</button>
     <button class="btn" id="btnTrash">Кошик</button>

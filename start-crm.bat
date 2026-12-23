@@ -1,4 +1,6 @@
 @echo off
 cd /d "%~dp0"
-python server.py --open
-pause
+set PY=python
+if exist "python\python.exe" set PY="python\python.exe"
+%PY% run.py
+if errorlevel 1 pause

@@ -27,6 +27,7 @@ async function api(path, method = "GET", data) {
   } catch (e) { $("#offline").hidden = false; throw new Error("Немає зв'язку з CRM. Дані не збережено."); }
   $("#offline").hidden = true;
   const j = await r.json();
+  if (r.status >= 500) noteError(`${method} ${path.split("?")[0]}: ${j.error}`);
   if (!r.ok) throw new Error(j.error || "Помилка");
   return j;
 }
@@ -36,6 +37,8 @@ async function load() {
   const n = ++seq;
   const r = await api("state?" + new URLSearchParams({q: $("#q").value, limit: archiveLimit}));
   if (n !== seq || drag?.active) return;
+  // CRM оновили з іншого вікна: підхопити нову сторінку, якщо нічого не заповнюють
+  if (S && S.version !== r.version && !dlg.open && !cfm.open) return location.reload();
   S = r;
   render();
 }
@@ -65,6 +68,7 @@ function card(o) {
 function render() {
   $("#sto").textContent = S.settings.name || "СТО";
   $("#demo").hidden = !S.demo;
+  $("#ver").textContent = "Версія " + S.version;
   $("#today").textContent = new Date().toLocaleDateString("uk-UA", {weekday: "long", day: "numeric", month: "long"});
   $("#btnDebts").textContent = S.debt ? `Борги: ${money(S.debt)}` : "Борги";
   const q = $("#q").value.split(/\s+/).map(norm);
@@ -463,13 +467,77 @@ function openSettings() {
   };
 }
 
+/* ---------- оновлення ---------- */
+let UPD = null;
+async function checkUpdate() {
+  UPD = await api("update").catch(() => null);
+  $("#btnUpd").hidden = !UPD?.available;
+  if (UPD?.available) $("#btnUpd").textContent = "Оновити до " + UPD.available;
+}
+function openUpdate() {
+  show(`<div class="dlg">${head("Оновлення " + esc(UPD.available), "Зараз працює версія " + esc(UPD.version))}
+    ${UPD.notes.length ? `<ul class="notes">${UPD.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}
+    <div class="sub">CRM зробить копію бази і перезапуститься. Якщо нова версія не запуститься, повернеться попередня.</div>
+    <div class="err" id="err" role="alert"></div>
+    <div class="foot"><span></span><div><button class="btn" data-close>Пізніше</button><button class="btn primary" id="doUpd">Оновити зараз</button></div></div></div>`);
+  $("#doUpd").onclick = async () => {
+    const b = $("#doUpd"), old = UPD.version;
+    b.disabled = true; b.textContent = "Оновлення…";
+    guard = null;
+    try { await api("update", "POST"); }
+    catch (e) { $("#err").textContent = e.message; b.disabled = false; b.textContent = "Спробувати ще раз"; return; }
+    for (let i = 0; i < 90; i++) {
+      await new Promise((r) => setTimeout(r, 1000));
+      const u = await fetch("/api/update").then((r) => r.json()).catch(() => null);
+      if (u && u.version !== old) return location.reload();
+      if (u?.failed.includes(UPD.available)) {
+        $("#err").textContent = `Версія ${UPD.available} не запустилася. Працює попередня, дані на місці. Повідомте про це.`;
+        b.hidden = true;
+        return checkUpdate();
+      }
+    }
+    $("#err").textContent = "CRM не відповідає. Закрийте чорне вікно і запустіть CRM знову.";
+  };
+}
+
+/* ---------- повідомити про проблему: лише текст, нікуди сам не надсилається ---------- */
+const ERRORS = [];
+const noteError = (m) => { ERRORS.push(`${new Date().toLocaleTimeString("uk-UA")} ${String(m).slice(0, 300)}`); if (ERRORS.length > 3) ERRORS.shift(); };
+window.addEventListener("error", (e) => noteError(`${e.message} (${(e.filename || "").split("/").pop()}:${e.lineno})`));
+window.addEventListener("unhandledrejection", (e) => noteError(e.reason?.message || e.reason));
+function openBug() {
+  show(`<div class="dlg">${head("Повідомити про проблему", "Опишіть, що сталося або чого бракує. Потім скопіюйте текст і надішліть у месенджері.")}
+    <label class="f">Що сталося<textarea id="bug" placeholder="Що робили, що очікували, що вийшло"></textarea></label>
+    <label class="f">Текст для надсилання<textarea id="bugText" readonly></textarea></label>
+    <div class="sub">Дані клієнтів сюди не додаються. Скриншот можна надіслати окремо.</div>
+    <div class="foot"><span></span><div><button class="btn primary" id="bugCopy">Скопіювати</button></div></div></div>`);
+  const draw = () => {
+    $("#bugText").value = [`CRM СТО ${S?.version || "?"}${S?.demo ? " (демо)" : ""}, ${new Date().toLocaleString("uk-UA")}`, $("#bug").value.trim(),
+      `Вікно ${innerWidth}×${innerHeight}, ${(navigator.userAgent.match(/(Edg|Chrome|Firefox)\/\d+/g) || ["браузер невідомий"]).pop()}`,
+      ERRORS.length ? "Помилки:\n" + ERRORS.join("\n") : ""].filter(Boolean).join("\n");
+    $("#bugCopy").textContent = "Скопіювати";
+  };
+  $("#bug").oninput = draw;
+  draw();
+  $("#bugCopy").onclick = async () => {
+    try { await navigator.clipboard.writeText($("#bugText").value); }
+    catch (e) { $("#bugText").select(); document.execCommand("copy"); }
+    $("#bugCopy").textContent = "Скопійовано";
+  };
+  $("#bug").focus();
+}
+
 let qTimer = null;
 $("#q").addEventListener("input", () => { archiveLimit = 20; if (S) render(); clearTimeout(qTimer); qTimer = setTimeout(() => attempt(load), 200); });
 $("#btnNew").onclick = () => S && openOrder(null);
 $("#btnReport").onclick = openReport;
 $("#btnDebts").onclick = openDebts;
 $("#btnTrash").onclick = openTrash;
+$("#btnUpd").onclick = openUpdate;
+$("#btnBug").onclick = openBug;
 $("#btnSettings").onclick = () => S && openSettings();
 load().catch((e) => { $("#offline").hidden = false; });
 // зміни з іншого вікна підтягуються самі
 setInterval(() => { if (!dlg.open && !cfm.open && !drag && !document.hidden) load().catch(() => {}); }, 15000);
+checkUpdate();
+setInterval(checkUpdate, 1800000);

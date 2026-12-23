@@ -1,3 +1,6 @@
 data/
 data-demo/
 __pycache__/
+versions/
+dist/
+python/

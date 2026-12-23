@@ -3,7 +3,8 @@
 
   python server.py          робоча база (папка data), порт 8090
   python server.py --demo   вигадані дані (папка data-demo), порт 8091
-  --open                    одразу відкрити браузер
+
+Для щоденної роботи запускати run.py (або start-crm.bat): він уміє оновлювати CRM.
 """
 import json
 import os
@@ -11,12 +12,13 @@ import sqlite3
 import sys
 import threading
 import time
-import webbrowser
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-import calc
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # вбудований Python сам цього не робить
+import calc  # noqa: E402
+import updater  # noqa: E402
 
 DEMO = "--demo" in sys.argv
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -136,7 +138,7 @@ def api_state(q):
     rows = con.execute("SELECT * FROM orders WHERE status NOT IN ('archive','trash') ORDER BY position, id").fetchall()
     arch = [r for r in con.execute("SELECT * FROM orders WHERE status='archive' ORDER BY closed_at DESC, id DESC")
             if found(r, text)]
-    return {"statuses": STATUSES, "settings": settings(), "demo": DEMO,
+    return {"version": updater.VERSION, "statuses": STATUSES, "settings": settings(), "demo": DEMO,
             "orders": [out(r) for r in rows],
             "archive": [out(r) for r in arch[:limit]], "archive_count": len(arch),
             "debt": calc.r2(sum(o["debt"] for o in api_debts()["orders"]))}
@@ -378,6 +380,12 @@ class Handler(BaseHTTPRequestHandler):
             size = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(size)) if size else {}
             q = {k: v[0] for k, v in parse_qs(u.query).items()}
+            if u.path == "/api/update":              # мережа може бути повільною, базу не блокуємо
+                if self.command == "GET":
+                    return self.reply_json(200, updater.check())
+                self.reply_json(200, updater.install(lambda: backup("before_%s.db" % updater.VERSION)))
+                threading.Timer(0.5, restart).start()
+                return
             with lock:
                 try:
                     res = route(self.command, u.path, q, body)
@@ -399,15 +407,27 @@ class Handler(BaseHTTPRequestHandler):
     do_GET = do_POST = do_PUT = do_DELETE = handle_any
 
 
-def backup():
-    """Одна копія на день; остання версія дня замінює попередню."""
-    dst = os.path.join(BACKUP_DIR, "sto_%s.db" % now()[:10])
+class Server(ThreadingHTTPServer):
+    # у Windows інакше дві копії CRM сіли б на один порт і одну базу
+    allow_reuse_address = os.name != "nt"
+
+
+def restart():
+    """Закрити базу і вийти; run.py запустить нову версію."""
+    lock.acquire()
+    con.close()
+    os._exit(updater.RESTART)
+
+
+def backup(name=None):
+    """Одна копія на день; остання версія дня замінює попередню. З name - окрема копія перед оновленням."""
+    dst = os.path.join(BACKUP_DIR, name or "sto_%s.db" % now()[:10])
     tmp = sqlite3.connect(dst + ".tmp")
     with lock:
         con.backup(tmp)
     tmp.close()
     os.replace(dst + ".tmp", dst)
-    for f in sorted(f for f in os.listdir(BACKUP_DIR) if f.endswith(".db"))[:-BACKUP_KEEP]:
+    for f in sorted(f for f in os.listdir(BACKUP_DIR) if f.startswith("sto_") and f.endswith(".db"))[:-BACKUP_KEEP]:
         os.remove(os.path.join(BACKUP_DIR, f))
 
 
@@ -423,20 +443,16 @@ def backup_loop():
 if __name__ == "__main__":
     url = "http://localhost:%d" % PORT
     try:
-        srv = ThreadingHTTPServer((HOST, PORT), Handler)
+        srv = Server((HOST, PORT), Handler)
     except OSError:
         print("Порт %d зайнятий: можливо, CRM уже запущена. %s" % (PORT, url))
-        if "--open" in sys.argv:
-            webbrowser.open(url)
-        sys.exit(1)
+        sys.exit(3)
     if DEMO:
         import demo
         with lock:
             demo.seed(sys.modules[__name__])
     threading.Thread(target=backup_loop, daemon=True).start()
     print("CRM СТО: %s   база: %s" % (url, DB_PATH), flush=True)
-    if "--open" in sys.argv:
-        webbrowser.open(url)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
