@@ -1,6 +1,13 @@
 @echo off
 cd /d "%~dp0"
-set PY=python
-if exist "python\python.exe" set PY="python\python.exe"
-%PY% run.py
+if exist "python\pythonw.exe" (
+  start "" "python\pythonw.exe" crm.pyw
+  exit /b
+)
+where pythonw >nul 2>nul
+if not errorlevel 1 (
+  start "" pythonw crm.pyw
+  exit /b
+)
+python run.py
 if errorlevel 1 pause

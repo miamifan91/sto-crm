@@ -491,6 +491,7 @@ function openSettings() {
     <div class="grid2">${field("name", "Назва СТО", s.name)}${field("phone", "Телефон", s.phone)}${field("address", "Адреса", s.address, "", "full")}</div>
     <div class="sechead"><h3 class="sec">Майстри</h3><button type="button" class="btn" id="addM">+ Додати майстра</button></div>
     <table class="lines"><thead><tr><th>Ім'я</th><th class="n">Частка від робіт, %</th><th></th></tr></thead><tbody id="ms"></tbody></table>
+    <div id="launch"></div>
     <div class="err" id="err" role="alert"></div><div class="foot"><div>${UPD?.enabled ? `<button type="button" class="btn" id="chk">Перевірити оновлення</button>` : ""}<span class="sub" id="chkMsg" role="status"></span></div><div><button class="btn primary">Зберегти</button></div></div></form>`);
   if ($("#chk")) $("#chk").onclick = async () => {
     $("#chk").disabled = true; $("#chkMsg").textContent = "Перевіряю…";
@@ -501,6 +502,7 @@ function openSettings() {
   };
   const draw = () => { $("#ms").innerHTML = ms.map((m, i) => `<tr><td><input data-i="${i}" data-k="name" value="${esc(m.name)}" aria-label="Ім'я"></td><td><input class="n" data-i="${i}" data-k="percent" value="${val(m.percent)}" inputmode="decimal" aria-label="Відсоток"></td><td><button type="button" class="rm" data-i="${i}" aria-label="Прибрати майстра">×</button></td></tr>`).join(""); };
   draw();
+  drawLaunch();
   $("#addM").onclick = () => { ms.push({name: "", percent: 50}); draw(); };
   $("#ms").oninput = (e) => { ms[e.target.dataset.i][e.target.dataset.k] = e.target.value; };
   $("#ms").onclick = (e) => { const b = e.target.closest(".rm"); if (b) { ms.splice(b.dataset.i, 1); draw(); } };
@@ -509,6 +511,28 @@ function openSettings() {
     const f = e.target.elements;
     try { await api("settings", "PUT", {name: f.name.value, phone: f.phone.value, address: f.address.value, masters: ms}); dlg.close(); await load(); }
     catch (err) { $("#err").textContent = err.message; }
+  };
+}
+
+/* ---------- запуск без чорного вікна, зупинка ---------- */
+async function drawLaunch() {
+  const l = await api("launch").catch(() => null), el = $("#launch");
+  if (!el) return;
+  const row = (kind, text, hint) => `<label class="check"><input type="checkbox" data-kind="${kind}" ${l[kind] ? "checked" : ""}><span>${text}<span class="sub">${hint}</span></span></label>`;
+  el.innerHTML = `<div class="sechead"><h3 class="sec">Запуск</h3><button type="button" class="btn" id="stop">Зупинити CRM</button></div>
+    ${l?.supported ? row("desktop", "Ярлик «CRM СТО» на робочому столі", "Запускає CRM без чорного вікна")
+      + row("autostart", "Запускати разом із Windows", "Без вікна і без браузера. Відкрити CRM можна ярликом") : ""}
+    <div class="err" id="launchErr" role="alert"></div>`;
+  $$("[data-kind]", el).forEach((c) => (c.onchange = async () => {
+    c.disabled = true; $("#launchErr").textContent = "";
+    try { await api("launch", "POST", {kind: c.dataset.kind, on: c.checked}); }
+    catch (e) { c.checked = !c.checked; $("#launchErr").textContent = e.message; }
+    c.disabled = false;
+  }));
+  $("#stop").onclick = async () => {
+    if (!await ask({title: "Зупинити CRM?", text: "Дані збережено. Незбережені зміни в цьому вікні налаштувань пропадуть.", ok: "Зупинити"})) return;
+    try { await api("stop", "POST"); } catch (e) { $("#launchErr").textContent = e.message; return; }
+    document.body.innerHTML = `<main class="stopped"><h1>CRM зупинено</h1><p>Дані збережено, цю вкладку можна закрити. Щоб працювати далі, запустіть CRM знову.</p></main>`;
   };
 }
 
@@ -541,7 +565,7 @@ function openUpdate() {
         return checkUpdate();
       }
     }
-    $("#err").textContent = "CRM не відповідає. Закрийте чорне вікно і запустіть CRM знову.";
+    $("#err").textContent = "CRM не відповідає. Запустіть CRM знову (чорне вікно, якщо воно є, спершу закрийте).";
   };
 }
 

@@ -348,3 +348,7 @@ details summary{cursor:pointer;color:var(--accent2);font-size:13px}
 .prow.got .pn{color:var(--muted);text-decoration:line-through}
 .pdone{padding:9px 14px;border-top:1px solid var(--line2);color:var(--c-closed);font-size:13px}
 .prow .pn .sub{display:block}
+.check{display:flex;gap:10px;align-items:flex-start;padding:8px 0;cursor:pointer}
+.check input{width:18px;height:18px;margin:2px 0 0;flex:none;accent-color:var(--accent)}
+.check .sub{display:block}
+.stopped{max-width:520px;margin:20vh auto;padding:0 20px;text-align:center}

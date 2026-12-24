@@ -18,6 +18,7 @@ from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # вбудований Python сам цього не робить
 import calc  # noqa: E402
+import shortcuts  # noqa: E402
 import updater  # noqa: E402
 
 DEMO = "--demo" in sys.argv
@@ -49,6 +50,10 @@ SETTINGS = {"name": "СТО", "address": "", "phone": "",
             "masters": [{"name": "Майстер 1", "percent": 50}, {"name": "Майстер 2", "percent": 50}]}
 
 os.makedirs(BACKUP_DIR, exist_ok=True)
+if sys.stdout is None:                           # запуск без вікна: повідомлення йдуть у файл
+    log_path = os.path.join(DATA_DIR, "crm.log")
+    big = os.path.isfile(log_path) and os.path.getsize(log_path) > 1000000
+    sys.stdout = sys.stderr = open(log_path, "w" if big else "a", encoding="utf-8", buffering=1)
 lock = threading.RLock()
 con = sqlite3.connect(DB_PATH, check_same_thread=False)
 con.row_factory = sqlite3.Row
@@ -397,7 +402,15 @@ class Handler(BaseHTTPRequestHandler):
                 if self.command == "GET":
                     return self.reply_json(200, updater.check(force="force=1" in u.query))
                 self.reply_json(200, updater.install(lambda: backup("before_%s.db" % updater.VERSION)))
-                threading.Timer(0.5, restart).start()
+                threading.Timer(0.5, leave, (updater.RESTART,)).start()
+                return
+            if u.path == "/api/launch":              # ярлики для запуску без чорного вікна
+                if self.command == "POST":
+                    shortcuts.change(body.get("kind"), body.get("on") is True, DEMO)
+                return self.reply_json(200, shortcuts.state(DEMO))
+            if u.path == "/api/stop" and self.command == "POST":
+                self.reply_json(200, {"ok": True})
+                threading.Timer(0.5, leave, (0,)).start()
                 return
             with lock:
                 try:
@@ -425,11 +438,11 @@ class Server(ThreadingHTTPServer):
     allow_reuse_address = os.name != "nt"
 
 
-def restart():
-    """Закрити базу і вийти; run.py запустить нову версію."""
+def leave(code):
+    """Закрити базу і вийти. З кодом RESTART run.py запустить нову версію."""
     lock.acquire()
     con.close()
-    os._exit(updater.RESTART)
+    os._exit(code)
 
 
 def backup(name=None):

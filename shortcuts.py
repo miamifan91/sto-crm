@@ -1,0 +1,96 @@
+"""Ярлики Windows для запуску CRM без чорного вікна: на робочому столі та в автозапуску."""
+import os
+import shutil
+import sys
+
+import updater
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = updater.ROOT
+FOLDERS = {"desktop": 0x10, "autostart": 0x07}      # CSIDL_DESKTOPDIRECTORY, CSIDL_STARTUP
+
+
+def pythonw():
+    return os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+
+
+def supported():
+    return os.name == "nt" and bool(ROOT) and os.path.isfile(pythonw())
+
+
+def link_path(kind, demo):
+    folder = os.environ.get("STO_LINKS")            # лише для перевірок
+    if folder:
+        folder = os.path.join(folder, kind)
+    else:
+        import ctypes
+        buf = ctypes.create_unicode_buffer(260)
+        if ctypes.windll.shell32.SHGetFolderPathW(None, FOLDERS[kind], None, 0, buf):
+            raise ValueError("Не знайдено папку Windows для ярлика")
+        folder = buf.value
+    return os.path.join(folder, "CRM СТО (демо).lnk" if demo else "CRM СТО.lnk")
+
+
+def state(demo):
+    if not supported():
+        return {"supported": False}
+    return dict({k: os.path.isfile(link_path(k, demo)) for k in FOLDERS}, supported=True)
+
+
+def change(kind, on, demo):
+    if kind not in FOLDERS or not supported():
+        raise ValueError("Ярлик тут створити не можна")
+    path = link_path(kind, demo)
+    try:
+        if on:
+            for name in ("crm.pyw", "crm.ico"):     # після оновлення вони лежать у versions/<номер>
+                if os.path.normcase(HERE) != os.path.normcase(os.path.abspath(ROOT)):
+                    dst = os.path.join(ROOT, name)
+                    shutil.copyfile(os.path.join(HERE, name), dst + ".tmp")
+                    os.replace(dst + ".tmp", dst)
+            args = '"%s"' % os.path.join(ROOT, "crm.pyw")
+            args += (" --demo" if demo else "") + (" --no-browser" if kind == "autostart" else "")
+            write_link(path, pythonw(), args, ROOT, os.path.join(ROOT, "crm.ico"))
+        elif os.path.isfile(path):
+            os.remove(path)
+    except OSError as e:
+        raise ValueError("Не вдалося змінити ярлик: %s" % e)
+    return state(demo)
+
+
+def write_link(path, target, args, folder, icon):
+    """IShellLinkW напряму: працює з кирилицею в шляхах за будь-якої мови Windows."""
+    import ctypes
+    from ctypes import wintypes as w
+    ole = ctypes.OleDLL("ole32")                    # помилки COM стають OSError
+
+    def guid(s):
+        g = ctypes.create_string_buffer(16)
+        ole.CLSIDFromString(ctypes.c_wchar_p(s), g)
+        return g
+
+    def call(obj, index, types, *values):
+        table = ctypes.cast(obj, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+        return ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, *types)(table[index])(obj, *values)
+
+    def release(obj):
+        table = ctypes.cast(obj, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+        ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(table[2])(obj)
+
+    ole.CoInitialize(None)
+    link, file = ctypes.c_void_p(), ctypes.c_void_p()
+    try:
+        ole.CoCreateInstance(guid("{00021401-0000-0000-C000-000000000046}"), None, 1,
+                             guid("{000214F9-0000-0000-C000-000000000046}"), ctypes.byref(link))
+        call(link, 20, [w.LPCWSTR], target)
+        call(link, 11, [w.LPCWSTR], args)
+        call(link, 9, [w.LPCWSTR], folder)
+        call(link, 17, [w.LPCWSTR, ctypes.c_int], icon, 0)
+        call(link, 0, [ctypes.c_char_p, ctypes.c_void_p],
+             guid("{0000010B-0000-0000-C000-000000000046}"), ctypes.addressof(file))
+        call(file, 6, [w.LPCWSTR, w.BOOL], path, True)
+    finally:
+        for obj in (file, link):
+            if obj:
+                release(obj)
+        ctypes.windll.ole32.CoUninitialize()
