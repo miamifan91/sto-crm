@@ -285,7 +285,7 @@ tfoot td{font-weight:700;border-bottom:0}
 .lines input:focus{border-color:var(--accent)}
 .lines input[type=checkbox]{width:18px;height:18px;accent-color:var(--c-closed)}
 .lines .name{width:44%}
-.lines.p .name{width:32%}
+.lines.p .name{width:38%}
 .lines .n{text-align:right}
 .lines .s{text-align:right;white-space:nowrap;min-width:84px;font-weight:600}
 .rm{width:32px;height:32px;border:0;border-radius:8px;background:transparent;color:var(--muted);cursor:pointer;font-size:18px}
@@ -311,7 +311,7 @@ details summary{cursor:pointer;color:var(--accent2);font-size:13px}
   .lines{min-width:620px}
 }
 @media print{
-  @page{margin:14mm}
+  @page{margin:0}
   :root{color-scheme:light}
   .app,dialog{display:none!important}
   body{display:block;background:#fff;color:#000;color-scheme:light}
@@ -322,6 +322,9 @@ details summary{cursor:pointer;color:var(--accent2);font-size:13px}
   #print table{border-collapse:collapse}
   #print th,#print td,#print thead th{border:1px solid #888;padding:4px 7px;background:#fff;color:#000;font-size:12px;text-transform:none;letter-spacing:0}
   #print tr{break-inside:avoid}
+  #print .sheet>tbody>tr{break-inside:auto}
+  #print .sheet>*>tr>td{border:0;padding:0 14mm}
+  #print .sheet>thead>tr>td,#print .sheet>tfoot>tr>td{height:14mm}
   #print .sumrow td{font-weight:700}
   #print .sig{width:28%}
   #print .rep-t th,#print .rep-t td{font-size:10.5px;padding:3px 5px}
@@ -352,3 +355,33 @@ details summary{cursor:pointer;color:var(--accent2);font-size:13px}
 .check input{width:18px;height:18px;margin:2px 0 0;flex:none;accent-color:var(--accent)}
 .check .sub{display:block}
 .stopped{max-width:520px;margin:20vh auto;padding:0 20px;text-align:center}
+.dh-t{flex:1;min-width:0}.dh-t h2{overflow-wrap:anywhere}
+.has-arrow input{padding-right:34px}
+.arrow{position:absolute;right:2px;bottom:1px;width:32px;height:40px;border:0;background:transparent;cursor:pointer}
+.arrow::before{content:"";position:absolute;left:11px;top:14px;width:7px;height:7px;border:solid var(--muted);border-width:0 2px 2px 0;transform:rotate(45deg)}
+.combo{min-width:220px;max-height:300px}
+.combo .si{padding:7px 10px}.combo .si-t{font-weight:500}
+.combo .sugg-h{font-weight:700;color:var(--text);font-size:12px}
+.black{padding:12px 14px;border:1px solid #B3403A;border-radius:12px;background:#3A1A1A;color:#FFD3CB;font-size:14px;overflow-wrap:anywhere}
+.black b{color:#FFB4A8}.black+.black{margin-top:8px}
+#blackBox:empty,#gwarn:empty{display:none}
+.btag{align-self:flex-start;display:inline-block;padding:2px 8px;border-radius:5px;background:#7A2620;color:#FFE3DE;font-size:11px;font-weight:700}
+.lbar{display:flex;flex-wrap:wrap;gap:10px}
+.lbar .search{flex:1 1 280px}.lbar .search input{width:100%}
+.lbar .seg button{padding:0 14px;white-space:nowrap}
+.plist{display:flex;flex-direction:column;gap:10px}
+.lrow{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1.5fr) auto;gap:14px;align-items:start;width:100%;padding:12px 14px;text-align:left;background:var(--col);border:1px solid var(--line2);border-radius:14px;cursor:pointer;overflow-wrap:anywhere}
+.lrow.two{grid-template-columns:minmax(0,1fr) auto}
+.lrow:hover{border-color:#4A4A52}.lrow:focus-visible{outline:2px solid var(--accent2);outline-offset:1px}
+.lcars{display:flex;flex-direction:column;gap:6px}
+.when{text-align:right;white-space:nowrap}
+.plate.in{display:inline-block;vertical-align:1px}
+.facts{display:flex;flex-wrap:wrap;gap:10px 32px}.facts div{display:flex;flex-direction:column}
+.pcar{border-top:1px solid var(--line2)}.pc-h{padding:10px 14px}.pfoot{padding:8px 14px 10px;border-top:1px solid var(--line2)}
+.pc-h,.pfoot{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}
+.pfoot{align-items:center}
+.ptag{border:0;padding:3px 10px;border-radius:999px;background:rgba(108,142,245,.16);color:#9DB4FF;font-size:12px;font-weight:600;cursor:pointer}
+.ptag.sale{background:rgba(182,156,255,.16);color:#CDBBFF}.ptag:hover{text-decoration:underline}
+.prow .pp{min-width:84px;text-align:right;white-space:nowrap}
+.bigsum{font-size:20px;line-height:42px;color:var(--text)}
+@media (max-width:700px){.lrow{grid-template-columns:minmax(0,1fr) auto}.lrow>:nth-child(2):not(.when){grid-column:1/-1;grid-row:2}}

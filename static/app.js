@@ -56,6 +56,7 @@ function card(o) {
     <span class="t">${esc(o.car)}</span>
     ${o.plate ? `<span class="plate">${esc(o.plate)}</span>` : ""}
     ${o.vin ? `<span class="vin">VIN ${esc(o.vin)}</span>` : ""}
+    ${blackHits(o.phone, o.vin).some((b) => b.exact) ? `<span class="btag">Чорний список</span>` : ""}
     <span class="person">${esc(o.client) || "Клієнта не вказано"}${o.phone ? `<br>${esc(o.phone)}` : ""}</span>
     ${works}
     <div class="meta"><span>${o.master ? "Майстер: " + esc(o.master) : "Майстра не призначено"}</span>
@@ -71,7 +72,7 @@ function render() {
   $("#ver").textContent = "Версія " + S.version;
   $("#today").textContent = new Date().toLocaleDateString("uk-UA", {weekday: "long", day: "numeric", month: "long"});
   $("#btnDebts").textContent = S.debt ? `Борги: ${money(S.debt)}` : "Борги";
-  const wait = waiting().reduce((n, o) => n + missing(o).length, 0);
+  const wait = waiting().reduce((n, o) => n + missing(o).length, S.sales_wait);
   $("#btnParts").textContent = wait ? `Запчастини: ${wait}` : "Запчастини";
   const q = $("#q").value.split(/\s+/).map(norm);
   const board = $("#board"), left = board.scrollLeft;
@@ -179,13 +180,14 @@ function show(html, wide) {
   if (!dlg.open) dlg.showModal();
   dlg.scrollTop = 0;
 }
-async function closeDlg() {
-  if (guard?.() && !(await ask({title: "Закрити без збереження?", text: "Зміни в замовленні буде втрачено.", ok: "Закрити", cancel: "Повернутися", danger: true}))) return;
-  dlg.close();
-}
+const mayLeave = async () => !guard?.() || await ask({title: "Закрити без збереження?", text: "Незбережені зміни буде втрачено.", ok: "Закрити", cancel: "Повернутися", danger: true});
+async function closeDlg() { if (await mayLeave()) dlg.close(); }
 let downOut = false;
 dlg.addEventListener("pointerdown", (e) => { downOut = e.target === dlg; });
-dlg.addEventListener("click", (e) => { if ((e.target === dlg && downOut) || e.target.closest("[data-close]")) closeDlg(); });
+dlg.addEventListener("click", async (e) => {
+  if (e.target.closest("[data-back]")) { const b = goBack; if (await mayLeave()) b?.(); return; }
+  if ((e.target === dlg && downOut) || e.target.closest("[data-close]")) closeDlg();
+});
 dlg.addEventListener("cancel", (e) => { e.preventDefault(); closeDlg(); });
 
 function ask({title, text, ok, cancel = "Скасувати", danger, only}) {
@@ -198,13 +200,28 @@ function ask({title, text, ok, cancel = "Скасувати", danger, only}) {
     if (!cfm.open) cfm.showModal();
   });
 }
-const head = (title, sub = "") => `<div class="dhead"><div><h2>${title}</h2><div class="sub">${sub}</div></div><button class="x" data-close aria-label="Закрити">×</button></div>`;
+const fnum = (v) => +String(v ?? "").replace(/[\s\u00a0]/g, "").replace(",", ".") || 0;
+/* back - функція, що відкриє попередню сторінку: з'являється кнопка «Назад» */
+let goBack = null;
+const head = (title, sub = "", back = null) => { goBack = back; return `<div class="dhead">${back ? `<button type="button" class="x" data-back aria-label="Назад" title="Назад">←</button>` : ""}<div class="dh-t"><h2>${title}</h2><div class="sub">${sub}</div></div><button type="button" class="x" data-close aria-label="Закрити">×</button></div>`; };
 
 /* ---------- замовлення-наряд ---------- */
 const field = (k, label, v, extra = "", cls = "") => `<label class="f ${cls}">${label}<input name="${k}" value="${esc(v)}" autocomplete="off" ${extra}></label>`;
 const AUTO = {works_sum: "Роботи, ₴", parts_sum: "Запчастини, ₴", total: "До сплати клієнтом, ₴", master_pay: "Зарплата майстра, ₴"};
 
-function openOrder(o) {
+/* Рядки робіт і запчастин: спільні для наряду і замовлення запчастин */
+const lineInput = (l, i, k, v, cls = "n", mode = "decimal") => `<td class="${cls === "n" ? "" : cls}"><input class="${cls === "n" ? "n" : ""}" data-l="${l}" data-i="${i}" data-k="${k}" value="${esc(mode === "decimal" ? val(v) : v)}" inputmode="${mode}" autocomplete="off" aria-label="${{name: "Назва", art: "Артикул", qty: "Кількість", price: l === "parts" ? "Вартість" : "Ціна"}[k]}"></td>`;
+const lineRows = (l, list) => list.map((x, i) => `<tr>${l === "parts" ? `<td><input type="checkbox" data-l="parts" data-i="${i}" data-k="got" ${x.got ? "checked" : ""} aria-label="Запчастину отримано"></td>` : ""}
+      ${lineInput(l, i, "name", x.name, "name", "text")}${l === "parts" ? lineInput(l, i, "art", x.art, "", "text") : ""}${lineInput(l, i, "qty", x.qty ?? 1)}${lineInput(l, i, "price", x.price)}<td class="s" data-s="${l}${i}"></td>
+      <td><button type="button" class="rm" data-rm="${l}" data-i="${i}" aria-label="Прибрати рядок">×</button></td></tr>`).join("");
+const lineSums = (l, list) => list.forEach((x, i) => {
+  $(`[data-s="${l}${i}"]`).textContent = money((x.qty === undefined || x.qty === "" ? 1 : fnum(x.qty)) * fnum(x.price));
+});
+const partsTable = (id) => `<div class="tbl"><table class="lines p"><thead><tr><th title="Отримано">Є</th><th class="name">Назва</th><th>Артикул</th><th class="n">Кількість</th><th class="n">Вартість, ₴</th><th class="n">Сума</th><th></th></tr></thead><tbody id="${id}"></tbody></table></div>`;
+const vinHint = (v) => { const n = v.trim().length; $("#vinHint").textContent = n && n !== 17 ? `(${n} з 17 символів)` : ""; };
+
+/* back - куди повернутися після збереження, якщо наряд відкрили не з дошки */
+function openOrder(o, back) {
   const isNew = !o;
   o = o || {status: "yard", date_in: today(), pay: "none", data: {works: [], parts: [], over: {}, percent: null}};
   const works = o.data.works.map((x) => ({...x})), parts = o.data.parts.map((x) => ({...x})), over = {...o.data.over};
@@ -215,9 +232,10 @@ function openOrder(o) {
   const opt = (v, label, cur) => `<option value="${esc(v)}" ${v === (cur || "") ? "selected" : ""}>${esc(label)}</option>`;
 
   show(`<form class="dlg" id="form" novalidate>
-    ${head(isNew ? "Нове замовлення-наряд" : `Замовлення-наряд № ${o.id}`, isNew ? "Почніть вводити держномер, VIN або клієнта: якщо машина вже була, дані підставляться" : "")}
+    ${head(isNew ? "Нове замовлення-наряд" : `Замовлення-наряд № ${o.id}`, isNew ? "Почніть вводити держномер, VIN або клієнта: якщо машина вже була, дані підставляться" : "", back)}
+    <div id="blackBox"></div>
     <div class="grid4">
-      ${field("car", "Марка і модель", o.car, 'data-car', "span2")}
+      ${carFields(o)}
       ${field("plate", "Держномер", o.plate, "data-car")}
       ${field("year", "Рік випуску", o.year, 'inputmode="numeric"')}
       ${field("vin", `<span>VIN <span id="vinHint"></span></span>`, o.vin, 'data-car maxlength="20"', "span2")}
@@ -233,10 +251,11 @@ function openOrder(o) {
     <div class="sechead"><h3 class="sec">Роботи</h3><button type="button" class="btn" data-add="works">+ Додати роботу</button></div>
     <div class="tbl"><table class="lines"><thead><tr><th class="name">Назва</th><th class="n">Кількість</th><th class="n">Ціна, ₴</th><th class="n">Сума</th><th></th></tr></thead><tbody id="works"></tbody></table></div>
     <div class="sechead"><h3 class="sec">Запчастини</h3><button type="button" class="btn" data-add="parts">+ Додати запчастину</button></div>
-    <div class="tbl"><table class="lines p"><thead><tr><th>Є</th><th class="name">Назва</th><th>Артикул</th><th class="n">Кількість</th><th class="n">Закупівля, ₴</th><th class="n">Клієнту, ₴</th><th class="n">Сума</th><th></th></tr></thead><tbody id="parts"></tbody></table></div>
+    ${partsTable("parts")}
     <div class="totals dlg">
       <div class="grid4">
         ${Object.entries(AUTO).map(([k, l]) => `<div class="f"><span class="auto-h"><label for="a_${k}">${l}</label><button type="button" data-reset="${k}" hidden>за розрахунком</button></span><input id="a_${k}" data-auto="${k}" inputmode="decimal" autocomplete="off" class="${k === "total" ? "big" : ""}"></div>`).join("")}
+        ${field("discount", "Знижка, ₴", o.data.discount ? val(o.data.discount) : "", 'inputmode="decimal"')}
         ${field("percent", "Частка майстра від робіт, %", val(o.data.percent), 'inputmode="decimal"')}
         <label class="f">Оплата<select name="pay">${Object.entries(PAY).map(([k, l]) => opt(k, l, o.pay)).join("")}</select></label>
         ${field("prepaid", "Сума передоплати, ₴", o.prepaid ? val(o.prepaid) : "", 'inputmode="decimal"')}
@@ -251,28 +270,18 @@ function openOrder(o) {
   </form>`, true);
 
   const form = $("#form"), el = form.elements, lists = {works, parts};
-  const inp = (l, i, k, v, cls = "n", mode = "decimal") => `<td class="${cls === "n" ? "" : cls}"><input class="${cls === "n" ? "n" : ""}" data-l="${l}" data-i="${i}" data-k="${k}" value="${esc(mode === "decimal" ? val(v) : v)}" inputmode="${mode}" autocomplete="off" aria-label="${{name: "Назва", art: "Артикул", qty: "Кількість", buy: "Закупівля", price: "Ціна"}[k]}"></td>`;
-  function rows(l) {
-    $("#" + l).innerHTML = lists[l].map((x, i) => `<tr>${l === "parts" ? `<td><input type="checkbox" data-l="parts" data-i="${i}" data-k="got" ${x.got ? "checked" : ""} aria-label="Запчастина вже є"></td>` : ""}
-      ${inp(l, i, "name", x.name, "name", "text")}${l === "parts" ? inp(l, i, "art", x.art, "", "text") : ""}${inp(l, i, "qty", x.qty ?? 1)}
-      ${l === "parts" ? inp(l, i, "buy", x.buy) : ""}${inp(l, i, "price", x.price)}<td class="s" data-s="${l}${i}"></td>
-      <td><button type="button" class="rm" data-rm="${l}" data-i="${i}" aria-label="Прибрати рядок">×</button></td></tr>`).join("");
-  }
+  const rows = (l) => { $("#" + l).innerHTML = lineRows(l, lists[l]); };
   function collect() {
     const d = {};
-    for (const k of ["car", "year", "plate", "vin", "mileage", "client", "phone", "master", "date_in", "promised", "complaint", "notes", "status", "pay", "prepaid"]) d[k] = el[k].value;
-    return {...d, rev: o.rev, data: {works, parts, over, percent: el.percent.value}};
+    for (const k of ["brand", "model", "year", "plate", "vin", "mileage", "client", "phone", "master", "date_in", "promised", "complaint", "notes", "status", "pay", "prepaid"]) d[k] = el[k].value;
+    return {...d, rev: o.rev, data: {works, parts, over, percent: el.percent.value, discount: el.discount.value}};
   }
-  const fnum = (v) => +String(v ?? "").replace(/[\s\u00a0]/g, "").replace(",", ".") || 0;
   let calcSeq = 0;
   async function recalc() {
-    for (const l of ["works", "parts"]) lists[l].forEach((x, i) => {
-      const q = x.qty === undefined || x.qty === "" ? 1 : fnum(x.qty);
-      $(`[data-s="${l}${i}"]`).textContent = money(q * fnum(x.price));
-    });
+    for (const l of ["works", "parts"]) lineSums(l, lists[l]);
     el.prepaid.closest(".f").hidden = el.pay.value !== "part";
-    const n = el.vin.value.trim().length;
-    $("#vinHint").textContent = n && n !== 17 ? `(${n} з 17 символів)` : "";
+    vinHint(el.vin.value);
+    $("#blackBox").innerHTML = blackBox(blackHits(el.phone.value, el.vin.value));
     const s = ++calcSeq;
     try {
       const c = await api("calc", "POST", collect().data);
@@ -287,8 +296,7 @@ function openOrder(o) {
         b.title = "Повернути " + money(c.auto[k]);
       }
       const paid = el.pay.value === "full" ? c.total : el.pay.value === "part" ? fnum(el.prepaid.value) : 0;
-      $("#profit").innerHTML = `<span>Залишок до оплати: <b>${money(Math.max(c.total - paid, 0))}</b></span><span>Закупівля запчастин: <b>${money(c.parts_buy)}</b></span>
-        <span>Прибуток СТО: <b class="${c.profit < 0 ? "neg" : ""}">${money(c.profit)}</b></span>${c.no_buy ? `<span class="late">Без ціни закупівлі: ${c.no_buy}. Прибуток завищений.</span>` : ""}`;
+      $("#profit").innerHTML = `<span>Залишок до оплати: <b>${money(Math.max(c.total - paid, 0))}</b></span><span>Заробіток СТО з робіт: <b class="${c.earn < 0 ? "neg" : ""}">${money(c.earn)}</b></span>`;
     } catch (e) { if (s === calcSeq && form.isConnected) $("#err").textContent = e.message; }
   }
   const pctOf = (name) => S.settings.masters.find((m) => m.name === name)?.percent ?? 50;
@@ -301,37 +309,15 @@ function openOrder(o) {
     lists[l].push({}); rows(l); recalc();
     $(`[data-l="${l}"][data-i="${lists[l].length - 1}"][data-k="name"]`).focus();
   }
-  let sugTimer = null;
-  const noSug = () => { clearTimeout(sugTimer); $(".sugg", form)?.remove(); };
+  carCombos(form);
+  knownCars(form, isNew, (c) => { el.mileage.placeholder = c.mileage ? `минулого разу ${c.mileage}` : ""; recalc(); el.mileage.focus(); });
   form.addEventListener("input", (e) => {
     const t = e.target, d = t.dataset;
     if (d.l) lists[d.l][d.i][d.k] = t.type === "checkbox" ? t.checked : t.value;
     if (d.auto) { if (t.value.trim()) over[d.auto] = t.value; else delete over[d.auto]; }
     if (t.name === "master" && t.value) el.percent.value = val(pctOf(t.value));
-    if ("car" in d) {
-      noSug();
-      if (isNew) sugTimer = setTimeout(async () => {
-        const r = await api("cars?" + new URLSearchParams({q: t.value})).catch(() => null);
-        if (!r?.cars.length || document.activeElement !== t) return;
-        $(".sugg", form)?.remove();
-        const box = document.createElement("div");
-        box.className = "sugg";
-        box.innerHTML = `<div class="sugg-h">Уже були на СТО</div>` + r.cars.map((c, i) => `<button type="button" class="si" data-c="${i}"><span class="si-t">${esc(c.car)} ${esc(c.plate)}</span><span class="si-m">${esc([c.client, c.phone].filter(Boolean).join(", "))}</span></button>`).join("");
-        box.onclick = (ev) => {
-          ev.preventDefault();
-          const b = ev.target.closest("[data-c]");
-          if (!b) return;
-          const c = r.cars[b.dataset.c];
-          for (const k of ["car", "year", "plate", "vin", "client", "phone"]) el[k].value = c[k];
-          el.mileage.placeholder = c.mileage ? `минулого разу ${c.mileage}` : "";
-          noSug(); recalc(); el.mileage.focus();
-        };
-        t.closest(".f").append(box);
-      }, 200);
-    }
     recalc();
   });
-  form.addEventListener("focusout", (e) => { if ("car" in e.target.dataset) setTimeout(() => { if (!document.activeElement?.closest(".sugg")) noSug(); }, 200); });
   form.addEventListener("click", (e) => {
     const b = e.target.closest("button");
     if (!b) return;
@@ -340,20 +326,20 @@ function openOrder(o) {
     if (b.dataset.reset) { delete over[b.dataset.reset]; recalc(); }
   });
   form.addEventListener("keydown", (e) => {
-    if (e.key !== "Enter" || e.target.matches("textarea,button")) return;
+    if (e.defaultPrevented || e.key !== "Enter" || e.target.matches("textarea,button")) return;
     e.preventDefault();                       // Enter у списку додає рядок, а не зберігає наряд
     if (e.target.dataset.l) addRow(e.target.dataset.l);
   });
   let saving = false;
+  const finish = async () => { guard = null; if (!back) dlg.close(); await load(); if (back) await back(); };
   async function save(print) {
     if (saving) return;
     saving = true;
     try {
       const r = isNew ? await api("orders", "POST", collect()) : await api("orders/" + o.id, "PUT", collect());
-      guard = null; dlg.close();
-      await load();
+      await finish();
       if (print) printOrder(r);
-    } catch (e) { $("#err").textContent = e.message; $("#err").scrollIntoView({block: "center"}); }
+    } catch (e) { if (form.isConnected) { $("#err").textContent = e.message; $("#err").scrollIntoView({block: "center"}); } }
     saving = false;
   }
   form.addEventListener("submit", (e) => { e.preventDefault(); save(false); });
@@ -361,7 +347,7 @@ function openOrder(o) {
   if (isNew) return;
   $("#del").onclick = async () => {
     if (await ask({title: "Видалити замовлення?", text: "Воно потрапить у кошик, звідти його можна повернути.", ok: "Видалити", danger: true}))
-      attempt(async () => { await api("orders/" + o.id, "DELETE"); guard = null; dlg.close(); await load(); });
+      attempt(async () => { await api("orders/" + o.id, "DELETE"); await finish(); });
   };
   $("#extra").addEventListener("toggle", async () => {
     const r = await attempt(() => api(`orders/${o.id}/extra`));
@@ -372,47 +358,56 @@ function openOrder(o) {
 }
 
 /* ---------- друк: лише те, що має бачити клієнт ---------- */
+/* Порожні заголовок і низ таблиці повторюються на кожній сторінці і замінюють поля аркуша.
+   Самі поля нульові: лише так браузер не друкує згори дату, а знизу адресу сторінки. */
+function printPage(html) {
+  $("#print").innerHTML = `<table class="sheet"><thead><tr><td></td></tr></thead><tfoot><tr><td></td></tr></tfoot><tbody><tr><td>${html}</td></tr></tbody></table>`;
+  window.print();
+}
 function printOrder(o) {
   const st = S.settings, c = o.calc, table = (title, list) => list.length ? `<h2>${title}</h2><table><thead><tr><th>№</th><th>Назва</th><th class="r">К-сть</th><th class="r">Ціна</th><th class="r">Сума</th></tr></thead><tbody>
     ${list.map((x, i) => `<tr><td>${i + 1}</td><td>${esc([x.name, x.art].filter(Boolean).join(", "))}</td><td class="r">${val(x.qty)}</td><td class="r">${money(x.price)}</td><td class="r">${money(x.qty * (x.price || 0))}</td></tr>`).join("")}</tbody></table>` : "";
   const paid = o.pay === "full" ? c.total : o.pay === "part" ? o.prepaid : 0, diff = c.works_sum + c.parts_sum - c.total;
   const row = (l, v) => v ? `<div><b>${l}:</b> ${esc(v)}</div>` : "";
-  $("#print").innerHTML = `<b>${esc(st.name)}</b><div>${esc([st.address, st.phone].filter(Boolean).join(", "))}</div>
-    <h1>Замовлення-наряд № ${o.id} від ${dmy(o.date_in)}</h1>
+  const sale = o.kind === "sale";
+  printPage(`<b>${esc(st.name)}</b><div>${esc([st.address, st.phone].filter(Boolean).join(", "))}</div>
+    <h1>${sale ? "Замовлення запчастин № З-" : "Замовлення-наряд № "}${o.id} від ${dmy(o.date_in)}</h1>
     <div class="two">${row("Автомобіль", [o.car, o.year].filter(Boolean).join(", "))}${row("Клієнт", o.client)}${row("Держномер", o.plate)}${row("Телефон", o.phone)}${row("VIN", o.vin)}${row("Майстер", o.master)}${row("Пробіг, км", o.mileage)}${row("Дата видачі", dmy(o.promised))}</div>
     ${o.complaint ? `<h2>Причина звернення</h2>${esc(o.complaint)}` : ""}
-    ${table("Роботи", o.data.works)}${table("Запчастини", o.data.parts)}
-    <div class="tot"><div><span>Роботи</span><span>${money(c.works_sum)}</span></div><div><span>Запчастини</span><span>${money(c.parts_sum)}</span></div>
+    ${table("Роботи", o.data.works || [])}${table("Запчастини", o.data.parts)}
+    <div class="tot">${sale ? "" : `<div><span>Роботи</span><span>${money(c.works_sum)}</span></div>`}<div><span>Запчастини</span><span>${money(c.parts_sum)}</span></div>
       ${diff > 0.004 ? `<div><span>Знижка</span><span>${money(diff)}</span></div>` : ""}
       <div class="g"><span>Разом</span><span>${money(c.total)}</span></div>
       ${paid ? `<div><span>Сплачено</span><span>${money(paid)}</span></div><div><span>Залишок</span><span>${money(Math.max(c.total - paid, 0))}</span></div>` : ""}</div>
-    ${o.notes ? `<h2>Рекомендації</h2>${esc(o.notes)}` : ""}
-    <div class="sign"><div>Виконавець</div><div>Замовник</div></div>`;
-  window.print();
+    ${o.notes ? `<h2>${sale ? "Примітки" : "Рекомендації"}</h2>${esc(o.notes)}` : ""}
+    <div class="sign"><div>Виконавець</div><div>Замовник</div></div>`);
 }
 
-/* Звіт для власника: тут є закупівля і прибуток, клієнту його не дають */
+/* Звіт для власника: тут є зарплата і заробіток, клієнту його не дають */
 function printReport(r) {
-  const s = r.sum, cols = ["works_sum", "parts_sum", "total", "parts_buy", "master_pay", "profit"];
+  const s = r.sum, cols = ["works_sum", "parts_sum", "discount", "total", "master_pay", "earn"];
   const cells = (c) => cols.map((k) => `<td class="r">${money(c[k])}</td>`).join("");
-  $("#print").innerHTML = `<b>${esc(S.settings.name)}</b>
+  printPage(`<b>${esc(S.settings.name)}</b>
     <h1>Звіт і зарплата за ${r.from === r.to ? dmy(r.from) : `${dmy(r.from)} - ${dmy(r.to)}`}</h1>
     <h2>Зарплата майстрів</h2><table><thead><tr><th>Майстер</th><th class="r">Машин</th><th class="r">Робіт на суму</th><th class="r">До виплати</th><th class="sig">Підпис</th></tr></thead><tbody>
     ${r.masters.map((m) => `<tr><td>${esc(m.name) || "Не призначено"}</td><td class="r">${m.count}</td><td class="r">${money(m.works_sum)}</td><td class="r"><b>${money(m.master_pay)}</b></td><td></td></tr>`).join("")}
     <tr class="sumrow"><td>Разом</td><td class="r">${r.orders.length}</td><td class="r">${money(s.works_sum)}</td><td class="r">${money(s.master_pay)}</td><td></td></tr></tbody></table>
-    <h2>Закриті замовлення</h2><table class="rep-t"><thead><tr><th>№</th><th>Закрито</th><th>Авто</th><th>Майстер</th><th class="r">Роботи</th><th class="r">Запчас&shy;тини</th><th class="r">Разом</th><th class="r">Закупівля</th><th class="r">Майстру</th><th class="r">Прибуток</th></tr></thead><tbody>
+    <h2>Закриті замовлення-наряди</h2><table class="rep-t"><thead><tr><th>№</th><th>Закрито</th><th>Авто</th><th>Майстер</th><th class="r">Роботи</th><th class="r">Запчас&shy;тини</th><th class="r">Знижка</th><th class="r">Разом</th><th class="r">Майстру</th><th class="r">СТО з робіт</th></tr></thead><tbody>
     ${r.orders.map((o) => `<tr><td>${o.id}</td><td>${dm(o.closed_at)}</td><td>${esc(o.car)} ${esc(o.plate)}</td><td>${esc(o.master)}</td>${cells(o.calc)}</tr>`).join("")}
     <tr class="sumrow"><td colspan="4">Разом</td>${cells(s)}</tr></tbody></table>
-    <div class="tot"><div><span>Виручка</span><span>${money(s.total)}</span></div><div><span>Закупівля запчастин</span><span>${money(s.parts_buy)}</span></div>
-      <div><span>Зарплата майстрів</span><span>${money(s.master_pay)}</span></div><div class="g"><span>Прибуток СТО</span><span>${money(s.profit)}</span></div></div>`;
-  window.print();
+    ${r.sales.length ? `<h2>Запчастини без ремонту</h2><table class="rep-t"><thead><tr><th>№</th><th>Видано</th><th>Клієнт</th><th>Авто</th><th class="r">Сума</th></tr></thead><tbody>
+    ${r.sales.map((o) => `<tr><td>З-${o.id}</td><td>${dm(o.given_at)}</td><td>${esc(o.client || o.phone)}</td><td>${esc(o.car)} ${esc(o.plate)}</td><td class="r">${money(o.calc.total)}</td></tr>`).join("")}
+    <tr class="sumrow"><td colspan="4">Разом</td><td class="r">${money(r.sales_sum)}</td></tr></tbody></table>` : ""}
+    <div class="tot">${reportTotals(r).map(([l, v]) => `<div><span>${l}</span><span>${money(v)}</span></div>`).join("")}
+      <div class="g"><span>Заробіток СТО з робіт</span><span>${money(s.earn)}</span></div></div>`);
 }
+const reportTotals = (r) => [["Роботи", r.sum.works_sum], ["Знижки", r.sum.discount], ["Зарплата майстрів", r.sum.master_pay], ["Запчастини в ремонтах", r.sum.parts_sum], ["Запчастини без ремонту", r.sales_sum], ["Разом від клієнтів", r.sum.total + r.sales_sum]].filter(([l, v]) => v || !["Знижки", "Запчастини без ремонту"].includes(l));
 
 /* ---------- звіт, борги, кошик, налаштування ---------- */
 function openReport() {
   const n = new Date(), mon = new Date(n.getFullYear(), n.getMonth(), n.getDate() - (n.getDay() + 6) % 7);
   const ranges = {week: [mon, n], prev: [new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() - 7), new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() - 1)], month: [new Date(n.getFullYear(), n.getMonth(), 1), n]};
-  show(`<div class="dlg">${head("Звіт і зарплата", "Замовлення, закриті за вибраний період")}
+  show(`<div class="dlg">${head("Звіт і зарплата", "Наряди, закриті за вибраний період, і видані запчастини")}
     <div class="range"><label>з <input type="date" id="from"></label><label>по <input type="date" id="to"></label>
     <button class="btn" data-r="week">Цей тиждень</button><button class="btn" data-r="prev">Минулий тиждень</button><button class="btn" data-r="month">Цей місяць</button><button class="btn primary" id="prnRep" disabled>Надрукувати</button></div><div id="rep"></div></div>`, true);
   let shown = null, runSeq = 0;               // друкується саме той звіт, який зараз на екрані
@@ -422,14 +417,14 @@ function openReport() {
     try {
       const r = await api("report?" + new URLSearchParams({from: $("#from").value, to: $("#to").value})), s = r.sum;
       if (n !== runSeq || !$("#rep")) return;
-      shown = r; $("#prnRep").disabled = !r.orders.length;
-      $("#rep").innerHTML = !r.orders.length ? `<div class="sub">За цей період закритих замовлень немає.</div>` : `<div class="dlg" style="padding:0">
-        <div class="stats"><div class="st acc"><span>Прибуток СТО</span><b>${money(s.profit)}</b></div><div class="st"><span>Виручка (${cars(r.orders.length)})</span><b>${money(s.total)}</b></div>
-        <div class="st"><span>Закупівля запчастин</span><b>${money(s.parts_buy)}</b></div><div class="st"><span>Зарплата майстрів</span><b>${money(s.master_pay)}</b></div></div>
+      shown = r; $("#prnRep").disabled = !r.orders.length && !r.sales.length;
+      $("#rep").innerHTML = !r.orders.length && !r.sales.length ? `<div class="sub">За цей період закритих замовлень немає.</div>` : `<div class="dlg" style="padding:0">
+        <div class="stats"><div class="st acc"><span>Заробіток СТО з робіт</span><b>${money(s.earn)}</b></div>${reportTotals(r).map(([l, v]) => `<div class="st"><span>${l}</span><b>${money(v)}</b></div>`).join("")}</div>
         <div class="tbl"><table><thead><tr><th>Майстер</th><th class="r">Машин</th><th class="r">Робіт на суму</th><th class="r">До виплати</th></tr></thead><tbody>
         ${r.masters.map((m) => `<tr><td>${esc(m.name) || "Не призначено"}</td><td class="r">${m.count}</td><td class="r">${money(m.works_sum)}</td><td class="r"><b>${money(m.master_pay)}</b></td></tr>`).join("")}</tbody></table></div>
-        <div class="tbl"><table><thead><tr><th>№</th><th>Закрито</th><th>Авто</th><th>Майстер</th><th class="r">Роботи</th><th class="r">Запчастини</th><th class="r">Разом</th><th class="r">Майстру</th><th class="r">Прибуток</th></tr></thead><tbody>
-        ${r.orders.map((o) => `<tr><td>${o.id}</td><td>${dm(o.closed_at)}</td><td>${esc(o.car)} ${esc(o.plate)}</td><td>${esc(o.master)}</td>${["works_sum", "parts_sum", "total", "master_pay", "profit"].map((k) => `<td class="r">${money(o.calc[k])}</td>`).join("")}</tr>`).join("")}</tbody></table></div></div>`;
+        <div class="tbl"><table><thead><tr><th>№</th><th>Закрито</th><th>Авто</th><th>Майстер</th><th class="r">Роботи</th><th class="r">Запчастини</th><th class="r">Знижка</th><th class="r">Разом</th><th class="r">Майстру</th><th class="r">СТО з робіт</th></tr></thead><tbody>
+        ${r.orders.map((o) => `<tr><td>${o.id}</td><td>${dm(o.closed_at)}</td><td>${esc(o.car)} ${esc(o.plate)}</td><td>${esc(o.master)}</td>${["works_sum", "parts_sum", "discount", "total", "master_pay", "earn"].map((k) => `<td class="r">${money(o.calc[k])}</td>`).join("")}</tr>`).join("")}</tbody></table></div>
+        ${r.sales.length ? `<div class="tbl"><table><thead><tr><th>№</th><th>Видано</th><th>Запчастини без ремонту</th><th>Авто</th><th class="r">Сума</th></tr></thead><tbody>${r.sales.map((o) => `<tr><td>З-${o.id}</td><td>${dm(o.given_at)}</td><td>${esc(o.client || o.phone)}</td><td>${esc(o.car)}</td><td class="r">${money(o.calc.total)}</td></tr>`).join("")}</tbody></table></div>` : ""}</div>`;
     } catch (e) { if (n === runSeq && $("#rep")) $("#rep").innerHTML = `<div class="err">${esc(e.message)}</div>`; }
   };
   const set = (k) => { $("#from").value = iso(ranges[k][0]); $("#to").value = iso(ranges[k][1]); run(); };
@@ -438,52 +433,20 @@ function openReport() {
   $("#prnRep").onclick = () => shown && printReport(shown);
   set("week");
 }
-const line = (o, right, note = "") => `<div class="line"><div><b>№ ${o.id} ${esc(o.car)} ${esc(o.plate)}</b><div class="sub">${esc([o.client, o.phone].filter(Boolean).join(", "))}</div>${note ? `<div class="sub">${esc(note)}</div>` : ""}</div><div class="dsum">${right}</div></div>`;
+const pathOf = (o) => `${o.kind === "sale" ? "sales" : "orders"}/${o.id}`;
+const line = (o, right, note = "") => `<div class="line"><div><b>№ ${o.kind === "sale" ? "З-" : ""}${o.id} ${esc(o.car)} ${esc(o.plate)}</b><div class="sub">${esc([o.client, o.phone].filter(Boolean).join(", "))}</div>${note ? `<div class="sub">${esc(note)}</div>` : ""}</div><div class="dsum">${right}</div></div>`;
 async function openDebts() {
   const r = await attempt(() => api("debts"));
   if (!r) return;
-  show(`<div class="dlg">${head("Борги клієнтів", "Усі машини, за які ще не розрахувалися повністю")}
-    ${r.orders.map((o) => line(o, `<b class="owe">${money(o.debt)}</b><button class="btn" data-p="${o.id}">Оплачено</button>`, statusName(o.status) + (o.pay === "part" ? `, передоплата ${money(o.prepaid)} з ${money(o.calc.total)}` : ""))).join("") || `<div class="sub">Боргів немає.</div>`}</div>`);
-  $$("[data-p]", body).forEach((b) => (b.onclick = () => attempt(async () => { await api(`orders/${b.dataset.p}/paid`, "POST"); await load(); await openDebts(); })));
-}
-function openParts() {
-  // позначені рядки лишаються на екрані, доки вікно відкрите: помилкову позначку можна зняти
-  let list = waiting().map((o) => ({id: o.id, rows: o.data.parts.map((p, i) => i).filter((i) => !o.data.parts[i].got)}));
-  let busy = false;
-  const draw = () => {
-    const left = list.reduce((n, g) => n + g.rows.filter((i) => !byId(g.id).data.parts[i].got).length, 0);
-    $("#partsSub").textContent = left ? `Ще не отримано: ${left}. Позначте деталь, коли вона приїхала` : "Усі запчастини отримано";
-    $("#partsList").innerHTML = list.map((g) => {
-      const o = byId(g.id), done = !missing(o).length;
-      return `<section class="pgroup"><div class="pg-h"><b>№ ${o.id} ${esc(o.car)} ${esc(o.plate)}</b><span class="sub">${esc([statusName(o.status), o.master && "майстер " + o.master, o.promised && "віддати " + dm(o.promised)].filter(Boolean).join(", "))}</span></div>
-        ${g.rows.map((i) => { const p = o.data.parts[i]; return `<label class="prow ${p.got ? "got" : ""}"><input type="checkbox" data-o="${o.id}" data-i="${i}" ${p.got ? "checked" : ""}><span class="pn">${esc(p.name) || "Без назви"}${p.art ? `<span class="sub">${esc(p.art)}</span>` : ""}</span><span>${val(p.qty)} шт</span></label>`; }).join("")}
-        ${done ? `<div class="pdone">Усі запчастини для цієї машини є</div>` : ""}</section>`;
-    }).join("");
-  };
-  show(`<div class="dlg">${head("Очікувані запчастини", `<span id="partsSub"></span>`)}<div id="partsList" class="plist"></div></div>`);
-  draw();
-  $("#partsList").onchange = async (e) => {
-    const {o: id, i} = e.target.dataset, o = byId(id);
-    if (busy || !o) return draw();
-    busy = true;
-    try {
-      const r = await api(`orders/${id}/got`, "POST", {index: +i, got: e.target.checked, rev: o.rev});
-      S.orders = S.orders.map((x) => (x.id === r.id ? r : x));
-      render(); draw();
-      $(`#partsList [data-o="${id}"][data-i="${i}"]`)?.focus();
-    } catch (err) {
-      await ask({title: "Не вдалося", text: err.message, ok: "Зрозуміло", only: true});
-      await load().catch(() => {});
-      openParts();
-    }
-    busy = false;
-  };
+  show(`<div class="dlg">${head("Борги клієнтів", "Наряди і запчастини, за які ще не розрахувалися повністю")}
+    ${r.orders.concat(r.sales).map((o) => line(o, `<b class="owe">${money(o.debt)}</b><button class="btn" data-p="${pathOf(o)}">Оплачено</button>`, (o.kind === "sale" ? "Запчастини: " + saleStatus(o).toLowerCase() : statusName(o.status)) + (o.pay === "part" ? `, передоплата ${money(o.prepaid)} з ${money(o.calc.total)}` : ""))).join("") || `<div class="sub">Боргів немає.</div>`}</div>`);
+  $$("[data-p]", body).forEach((b) => (b.onclick = () => attempt(async () => { await api(`${b.dataset.p}/paid`, "POST"); await load(); await openDebts(); })));
 }
 async function openTrash() {
   const r = await attempt(() => api("trash"));
   if (!r) return;
-  show(`<div class="dlg">${head("Кошик")}${r.orders.map((o) => line(o, `<button class="btn" data-b="${o.id}">Повернути</button>`)).join("") || `<div class="sub">Кошик порожній.</div>`}</div>`);
-  $$("[data-b]", body).forEach((b) => (b.onclick = () => attempt(async () => { await api(`orders/${b.dataset.b}/restore`, "POST"); await load(); await openTrash(); })));
+  show(`<div class="dlg">${head("Кошик")}${r.orders.concat(r.sales).map((o) => line(o, `<button class="btn" data-b="${pathOf(o)}">Повернути</button>`)).join("") || `<div class="sub">Кошик порожній.</div>`}</div>`);
+  $$("[data-b]", body).forEach((b) => (b.onclick = () => attempt(async () => { await api(`${b.dataset.b}/restore`, "POST"); await load(); await openTrash(); })));
 }
 function openSettings() {
   const s = S.settings, ms = s.masters.map((m) => ({...m}));
@@ -602,6 +565,8 @@ $("#btnNew").onclick = () => S && openOrder(null);
 $("#btnReport").onclick = openReport;
 $("#btnDebts").onclick = openDebts;
 $("#btnParts").onclick = () => S && openParts();
+$("#btnClients").onclick = () => S && openList("client");
+$("#btnCars").onclick = () => S && openList("car");
 $("#btnTrash").onclick = openTrash;
 $("#btnUpd").onclick = openUpdate;
 $("#btnBug").onclick = openBug;

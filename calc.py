@@ -35,10 +35,11 @@ def clean(data):
     for p in data.get("parts") or []:
         name = str(p.get("name") or "").strip()
         art = str(p.get("art") or "").strip()
-        buy, price = num(p.get("buy"), "закупівля"), num(p.get("price"), "ціна запчастини")
-        if name or art or buy or price:
+        buy, price = num(p.get("buy"), "закупівля"), num(p.get("price"), "вартість запчастини")
+        if name or art or price:
             qty = num(p.get("qty"), "кількість")
             parts.append({"name": name, "art": art, "qty": 1 if qty is None else qty,
+                          # закупівлю більше не показуємо: зберігаємо введену раніше, і ключ потрібен версіям до 1.1
                           "buy": buy, "price": price, "got": bool(p.get("got"))})
     percent = num(data.get("percent"), "відсоток майстра")
     if percent is None:
@@ -48,6 +49,7 @@ def clean(data):
     src = data.get("over") or {}
     over = {k: num(src.get(k), "підсумок") for k in OVERRIDES}
     return {"works": works, "parts": parts, "percent": percent,
+            "discount": num(data.get("discount"), "знижка") or 0,
             "over": {k: v for k, v in over.items() if v is not None}}
 
 
@@ -62,9 +64,8 @@ def calculate(d):
 
     put("works_sum", sum(w["qty"] * (w["price"] or 0) for w in d["works"]))
     put("parts_sum", sum(p["qty"] * (p["price"] or 0) for p in d["parts"]))
-    put("total", eff["works_sum"] + eff["parts_sum"])
+    put("total", max(eff["works_sum"] + eff["parts_sum"] - d.get("discount", 0), 0))
     put("master_pay", eff["works_sum"] * d["percent"] / 100)
-    buy = r2(sum(p["qty"] * (p["buy"] or 0) for p in d["parts"]))
-    return dict(eff, auto=auto, parts_buy=buy,
-                no_buy=sum(1 for p in d["parts"] if p["buy"] is None),
-                profit=r2(eff["total"] - buy - eff["master_pay"]))
+    # заробіток СТО з робіт: знижка (і ручна зміна підсумку) зменшує його, запчастини не рахуються
+    return dict(eff, auto=auto, discount=r2(max(eff["works_sum"] + eff["parts_sum"] - eff["total"], 0)),
+                earn=round(eff["total"] - eff["parts_sum"] - eff["master_pay"], 2))

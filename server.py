@@ -18,8 +18,10 @@ from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # вбудований Python сам цього не робить
 import calc  # noqa: E402
+import people  # noqa: E402
 import shortcuts  # noqa: E402
 import updater  # noqa: E402
+from people import norm  # noqa: E402
 
 DEMO = "--demo" in sys.argv
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -43,8 +45,9 @@ STATUSES = [
 ]
 KEYS = [k for k, _ in STATUSES]
 DONE = ("closed", "archive")
-TEXT = ("car", "year", "plate", "vin", "mileage", "client", "phone", "master",
+TEXT = ("brand", "model", "year", "plate", "vin", "mileage", "client", "phone", "master",
         "date_in", "promised", "complaint", "notes")
+SALE_TEXT = ("brand", "model", "year", "plate", "vin", "client", "phone", "date_in", "notes")
 PAY = ("none", "part", "full")
 SETTINGS = {"name": "СТО", "address": "", "phone": "",
             "masters": [{"name": "Майстер 1", "percent": 50}, {"name": "Майстер 2", "percent": 50}]}
@@ -81,7 +84,39 @@ CREATE TABLE IF NOT EXISTS history (
   order_id INTEGER NOT NULL, at TEXT NOT NULL, status_from TEXT, status_to TEXT
 );
 CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id=1), data TEXT NOT NULL);
+-- запчастини на замовлення, без ремонту. status: open, given, trash
+CREATE TABLE IF NOT EXISTS sales (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  status TEXT NOT NULL, deleted_from TEXT, rev INTEGER NOT NULL DEFAULT 1,
+  brand TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', car TEXT NOT NULL DEFAULT '',
+  year TEXT NOT NULL DEFAULT '', plate TEXT NOT NULL DEFAULT '', vin TEXT NOT NULL DEFAULT '',
+  client TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '',
+  date_in TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '',
+  data TEXT NOT NULL,
+  pay TEXT NOT NULL DEFAULT 'none', prepaid REAL NOT NULL DEFAULT 0,
+  given_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+-- клієнти і машини, додані вручну, без замовлення
+CREATE TABLE IF NOT EXISTS cards (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  client TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '',
+  brand TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', car TEXT NOT NULL DEFAULT '',
+  year TEXT NOT NULL DEFAULT '', plate TEXT NOT NULL DEFAULT '', vin TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS blacklist (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', vin TEXT NOT NULL DEFAULT '',
+  reason TEXT NOT NULL, created_at TEXT NOT NULL
+);
 """)
+for column in {"brand", "model"} - {c["name"] for c in con.execute("PRAGMA table_info(orders)")}:
+    con.execute("ALTER TABLE orders ADD COLUMN %s TEXT NOT NULL DEFAULT ''" % column)
+# До 1.1 марка і модель були одним полем car. Воно лишається, щоб попередня версія теж працювала з цією базою.
+for row in con.execute("SELECT id, brand, model, car FROM orders").fetchall():
+    if people.join_car(row["brand"], row["model"]) != row["car"]:
+        pair = people.split_car(row["car"])
+        con.execute("UPDATE orders SET brand=?, model=?, car=? WHERE id=?", pair + (people.join_car(*pair), row["id"]))
 con.commit()
 
 
@@ -91,14 +126,6 @@ class Conflict(Exception):
 
 def now():
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
-
-# Літери, однакові на вигляд у кирилиці та латиниці: номер «АА1234ВВ» знайдеться в будь-якій розкладці.
-LOOKALIKE = str.maketrans("авекмнорстухі", "abekmhopctyxi", " -()+.")
-
-
-def norm(s):
-    return str(s).lower().translate(LOOKALIKE)
 
 
 def haystack(r):
@@ -117,11 +144,12 @@ def out(r):
     paid = {"none": 0, "part": o["prepaid"], "full": c["total"]}[o["pay"]]
     o["debt"] = calc.r2(max(c["total"] - paid, 0))
     o["search"] = haystack(r)
+    o["kind"] = "sale" if "given_at" in o else "repair"
     return o
 
 
-def get(oid):
-    r = con.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
+def get(oid, table="orders"):
+    r = con.execute("SELECT * FROM %s WHERE id=?" % table, (oid,)).fetchone()
     if not r:
         raise KeyError
     return r
@@ -143,10 +171,16 @@ def api_state(q):
     rows = con.execute("SELECT * FROM orders WHERE status NOT IN ('archive','trash') ORDER BY position, id").fetchall()
     arch = [r for r in con.execute("SELECT * FROM orders WHERE status='archive' ORDER BY closed_at DESC, id DESC")
             if found(r, text)]
+    debts = api_debts()
+    sales = [out(r) for r in con.execute("SELECT * FROM sales WHERE status='open'")]
     return {"version": updater.VERSION, "statuses": STATUSES, "settings": settings(), "demo": DEMO,
             "orders": [out(r) for r in rows],
             "archive": [out(r) for r in arch[:limit]], "archive_count": len(arch),
-            "debt": calc.r2(sum(o["debt"] for o in api_debts()["orders"]))}
+            "debt": calc.r2(sum(o["debt"] for o in debts["orders"] + debts["sales"])),
+            "sales_wait": sum(1 for o in sales for p in o["data"]["parts"] if not p["got"]),
+            "blacklist": [dict(b) for b in con.execute("SELECT * FROM blacklist ORDER BY id DESC")],
+            "own_cars": [list(c) for c in con.execute(
+                "SELECT brand, model FROM orders UNION SELECT brand, model FROM sales UNION SELECT brand, model FROM cards")]}
 
 
 def day(v, name):
@@ -160,13 +194,31 @@ def day(v, name):
 
 
 def clean(body):
-    f = {k: str(body.get(k) or "").strip() for k in TEXT}
+    f = clean_common(body, TEXT)
     if not f["car"]:
-        raise ValueError("Вкажіть марку і модель авто")
-    f["plate"], f["vin"] = f["plate"].upper(), f["vin"].upper().replace(" ", "")
-    f["date_in"] = day(f["date_in"], "надходження") or now()[:10]
+        raise ValueError("Вкажіть марку або модель авто")
     f["promised"] = day(f["promised"], "видача")
-    f["data"] = json.dumps(calc.clean(body.get("data") or {}), ensure_ascii=False)
+    return f
+
+
+def clean_car(body, keys):
+    f = {k: str(body.get(k) or "").strip() for k in keys}
+    if not f["brand"] and not f["model"] and body.get("car"):
+        f["brand"], f["model"] = people.split_car(body["car"])
+    f["car"] = people.join_car(f["brand"], f["model"])
+    f["plate"], f["vin"] = f["plate"].upper(), f["vin"].upper().replace(" ", "")
+    return f
+
+
+def clean_common(body, keys):
+    """Спільне для наряду і замовлення запчастин."""
+    f = clean_car(body, keys)
+    f["date_in"] = day(f["date_in"], "надходження") or now()[:10]
+    data = calc.clean(body.get("data") or {})
+    c = calc.calculate(data)
+    if data["discount"] > calc.r2(c["works_sum"] + c["parts_sum"]):
+        raise ValueError("Знижка більша за суму замовлення")
+    f["data"] = json.dumps(data, ensure_ascii=False)
     f["pay"] = body.get("pay") or "none"
     if f["pay"] not in PAY:
         raise ValueError("Невірна оплата")
@@ -223,49 +275,264 @@ def api_move(oid, body):
     return out(get(oid))
 
 
-def api_paid(oid, body):
-    get(oid)
-    con.execute("UPDATE orders SET pay='full', prepaid=0, updated_at=?, rev=rev+1 WHERE id=?", (now(), oid))
-    return out(get(oid))
+def api_paid(oid, body, table="orders"):
+    get(oid, table)
+    con.execute("UPDATE %s SET pay='full', prepaid=0, updated_at=?, rev=rev+1 WHERE id=?" % table, (now(), oid))
+    return out(get(oid, table))
 
 
-def api_got(oid, body):
-    """Позначити одну запчастину наряду отриманою або зняти позначку."""
-    r = get(oid)
+def api_got(oid, body, table="orders"):
+    """Позначити одну запчастину отриманою або зняти позначку."""
+    r = get(oid, table)
     data = json.loads(r["data"])
     i = body.get("index")
     if r["status"] == "trash" or body.get("rev") != r["rev"] or type(i) is not int or not 0 <= i < len(data["parts"]):
         raise Conflict("Це замовлення щойно змінили в іншому вікні. Список оновлено, перевірте його.")
     data["parts"][i]["got"] = bool(body.get("got"))
-    con.execute("UPDATE orders SET data=?, updated_at=?, rev=rev+1 WHERE id=?",
+    con.execute("UPDATE %s SET data=?, updated_at=?, rev=rev+1 WHERE id=?" % table,
                 (json.dumps(data, ensure_ascii=False), now(), oid))
-    return out(get(oid))
+    return out(get(oid, table))
 
 
-def api_delete(oid):
-    r = get(oid)
+def api_delete(oid, table="orders"):
+    r = get(oid, table)
     if r["status"] != "trash":
-        con.execute("UPDATE orders SET deleted_from=status, status='trash', updated_at=?, rev=rev+1 WHERE id=?", (now(), oid))
-        log(oid, r["status"], "trash")
+        con.execute("UPDATE %s SET deleted_from=status, status='trash', updated_at=?, rev=rev+1 WHERE id=?" % table, (now(), oid))
+        if table == "orders":
+            log(oid, r["status"], "trash")
     return {"ok": True}
 
 
-def api_restore(oid, body):
-    r = get(oid)
+def api_restore(oid, body, table="orders"):
+    r = get(oid, table)
     if r["status"] == "trash":
-        con.execute("UPDATE orders SET status=deleted_from, deleted_from=NULL, updated_at=?, rev=rev+1 WHERE id=?", (now(), oid))
-        log(oid, "trash", r["deleted_from"])
-    return out(get(oid))
+        con.execute("UPDATE %s SET status=deleted_from, deleted_from=NULL, updated_at=?, rev=rev+1 WHERE id=?" % table, (now(), oid))
+        if table == "orders":
+            log(oid, "trash", r["deleted_from"])
+    return out(get(oid, table))
 
 
 def api_trash():
-    return {"orders": [out(r) for r in con.execute("SELECT * FROM orders WHERE status='trash' ORDER BY updated_at DESC")]}
+    return {t: [out(r) for r in con.execute("SELECT * FROM %s WHERE status='trash' ORDER BY updated_at DESC" % t)]
+            for t in ("orders", "sales")}
 
 
 def api_debts():
     """Борг - усе, що ще не сплачено, у будь-якій колонці. Кошик не рахуємо."""
-    rows = con.execute("SELECT * FROM orders WHERE status!='trash' AND pay!='full' ORDER BY id")
-    return {"orders": [o for o in map(out, rows) if o["debt"] > 0]}
+    return {t: [o for o in map(out, con.execute("SELECT * FROM %s WHERE status!='trash' AND pay!='full' ORDER BY id" % t))
+                if o["debt"] > 0] for t in ("orders", "sales")}
+
+
+# ---------- запчастини на замовлення, без ремонту ----------
+
+def clean_sale(body):
+    f = clean_common(dict(body, data=dict(body.get("data") or {}, works=[], over={}, percent=0)), SALE_TEXT)
+    if not f["client"] and not f["phone"]:
+        raise ValueError("Вкажіть ім'я або телефон клієнта")
+    if not json.loads(f["data"])["parts"]:
+        raise ValueError("Додайте хоча б одну запчастину")
+    return f
+
+
+def given(r, status):
+    if status not in ("open", "given"):
+        raise ValueError("Невірний статус")
+    if r["status"] == "trash":
+        raise ValueError("Замовлення в кошику")
+    if status != r["status"]:
+        con.execute("UPDATE sales SET status=?, given_at=?, updated_at=?, rev=rev+1 WHERE id=?",
+                    (status, now() if status == "given" else None, now(), r["id"]))
+
+
+def api_sale_create(body):
+    f = clean_sale(body)
+    f.update(status="open", created_at=now(), updated_at=now())
+    oid = con.execute("INSERT INTO sales (%s) VALUES (%s)" % (",".join(f), ",".join("?" * len(f))), list(f.values())).lastrowid
+    given(get(oid, "sales"), body.get("status") or "open")
+    return out(get(oid, "sales"))
+
+
+def api_sale_update(oid, body):
+    r = get(oid, "sales")
+    if r["status"] == "trash":
+        raise ValueError("Замовлення в кошику")
+    if body.get("rev") != r["rev"]:
+        raise Conflict("Це замовлення щойно змінили в іншому вікні. Закрийте його і відкрийте знову.")
+    f = clean_sale(body)
+    f["updated_at"] = now()
+    con.execute("UPDATE sales SET %s, rev=rev+1 WHERE id=?" % ",".join(k + "=?" for k in f), list(f.values()) + [oid])
+    given(r, body.get("status") or r["status"])
+    return out(get(oid, "sales"))
+
+
+def api_sale_given(oid, body):
+    given(get(oid, "sales"), body.get("status"))
+    return out(get(oid, "sales"))
+
+
+def api_parts(q):
+    """Запчастини з нарядів і на замовлення, за клієнтами. Без all - лише те, що ще не отримано чи не видано."""
+    text, limit = q.get("q", ""), max(1, int(q.get("limit", 30)))
+    rows = [r for t in ("orders", "sales") for r in con.execute("SELECT * FROM %s WHERE status!='trash'" % t)]
+    groups = {}
+    for o in sorted(map(out, rows), key=lambda o: (o["date_in"], o["created_at"]), reverse=True):
+        parts = o["data"]["parts"]
+        if not parts:
+            continue
+        if not q.get("all") and (o["status"] != "open" if o["kind"] == "sale" else
+                                 o["status"] in DONE or all(p["got"] for p in parts)):
+            continue
+        h = o["search"] + "|" + "|".join(norm(p["name"] + "|" + p["art"]) for p in parts)
+        if all(norm(w) in h for w in text.split()):
+            groups.setdefault(people.client_key(o) or (o["kind"], o["id"]), []).append(o)
+    return {"count": len(groups), "groups": list(groups.values())[:limit]}
+
+
+# ---------- клієнти, машини, чорний список ----------
+
+def sources():
+    """Усі рядки, де є клієнт або машина, від найновіших. ref («orders-5») незмінний, за ним і шукаємо."""
+    rows = []
+    for t in ("orders", "sales", "cards"):
+        for r in con.execute("SELECT * FROM " + t):
+            d = {k: r[k] if k in r.keys() else "" for k in people.CAR + ("client", "phone")}
+            d.update(src=t, id=r["id"], ref="%s-%d" % (t, r["id"]), at=r["created_at"],
+                     date=r["date_in"] if t != "cards" else "", trash=t != "cards" and r["status"] == "trash")
+            rows.append(d)
+    rows.sort(key=lambda d: (d["date"] or d["at"][:10], d["at"]), reverse=True)
+    for n, d in enumerate(rows):
+        d["n"] = n
+    return rows
+
+
+def alive(rows):
+    return [r for r in rows if not r["trash"]]
+
+
+def group(kind, ref):
+    """Група рядків одного клієнта чи однієї машини разом із кошиком."""
+    rows = sources()
+    groups = list(people.by_client(rows).values()) if kind == "client" else people.by_car(rows)
+    for g in groups:
+        if any(r["ref"] == ref for r in g) and alive(g):
+            return g, groups
+    raise KeyError
+
+
+def listing(kind, q):
+    text, limit = q.get("q", ""), max(1, int(q.get("limit", 50)))
+    rows = alive(sources())
+    res = []
+    for g in (people.by_client(rows).values() if kind == "client" else people.by_car(rows)):
+        h = "|".join({norm(r[k]) for r in g for k in ("client", "phone", "car", "vin", "plate") if r[k]})
+        if all(norm(w) in h for w in text.split()):
+            res.append(g)
+    res.sort(key=lambda g: (max(r["date"] for r in g), g[0]["at"]), reverse=True)
+    return {"count": len(res), "list": [whole(kind, g) for g in res[:limit]]}
+
+
+def whole(kind, g):
+    if kind == "client":
+        return dict(people.about_client(g), cars=[people.about_car(c) for c in people.by_car(g)])
+    return dict(people.about_car(g), owners=[people.about_client(c) for c in people.by_client(g).values()])
+
+
+def api_group(kind, q):
+    g, _ = group(kind, q.get("ref"))
+    g = alive(g)
+    res = whole(kind, g)
+    for t in ("orders", "sales"):
+        res[t] = [out(get(r["id"], t)) for r in g if r["src"] == t]
+    res["debt"] = calc.r2(sum(o["debt"] for o in res["orders"] + res["sales"]))
+    return res
+
+
+def api_group_update(kind, body):
+    """Виправити дані клієнта чи машини одразу в усіх їхніх замовленнях."""
+    g, groups = group(kind, body.get("ref"))
+    if kind == "client":
+        f = {k: str(body.get(k) or "").strip() for k in ("client", "phone")}
+        key = people.client_key(f)
+        if not key:
+            raise ValueError("Вкажіть ім'я або телефон")
+        other = next((x for x in groups if x is not g and alive(x) and people.client_key(x[0]) == key), None)
+    else:
+        f = clean_car(body, ("brand", "model", "year", "plate", "vin"))
+        if not f["car"]:
+            raise ValueError("Вкажіть марку або модель авто")
+        vin, plate = norm(f["vin"]), norm(f["plate"])
+        other = next((x for x in groups if x is not g and alive(x) and any(
+            (vin and norm(r["vin"]) == vin) or (plate and norm(r["plate"]) == plate and not (vin and norm(r["vin"])))
+            for r in x)), None)
+    if other and not body.get("merge"):
+        name = people.first(other, "client") or people.first(other, "phone") if kind == "client" else people.first(other, "car")
+        return {"exists": name}
+    # запис у чорному списку переходить на новий телефон або VIN, інакше попередження зникло б
+    column, key = ("phone", people.phone_key) if kind == "client" else ("vin", norm)
+    old = {key(r[column]) for r in g} - {""}
+    for b in con.execute("SELECT * FROM blacklist").fetchall() if key(f[column]) else []:
+        if key(b[column]) in old:
+            con.execute("UPDATE blacklist SET %s=? WHERE id=?" % column, (f[column], b["id"]))
+    for r in g:
+        con.execute("UPDATE %s SET %s, updated_at=?%s WHERE id=?" % (
+            r["src"], ",".join(k + "=?" for k in f), "" if r["src"] == "cards" else ", rev=rev+1"),
+            list(f.values()) + [now(), r["id"]])
+    return api_group(kind, {"ref": body["ref"]})
+
+
+def api_group_delete(kind, body):
+    """Прибрати додане вручну. Клієнт чи машина із замовленнями лишаються."""
+    g, _ = group(kind, body.get("ref"))
+    if any(r["src"] != "cards" for r in g):
+        raise ValueError("Є замовлення, тому видалити не можна")
+    for r in g:
+        if r["car"] if kind == "client" else r["client"] or r["phone"]:
+            keys = ("client", "phone") if kind == "client" else ("brand", "model", "car", "year", "plate", "vin")
+            con.execute("UPDATE cards SET %s WHERE id=?" % ",".join(k + "=''" for k in keys), (r["id"],))
+        else:
+            con.execute("DELETE FROM cards WHERE id=?", (r["id"],))
+    return {"ok": True}
+
+
+def api_card_create(body):
+    f = clean_car(body, ("brand", "model", "year", "plate", "vin", "client", "phone"))
+    key = people.client_key(f)
+    if not key and not f["car"]:
+        raise ValueError("Вкажіть ім'я або телефон" if body.get("kind") == "client" else "Вкажіть марку або модель авто")
+    if (f["plate"] or f["vin"]) and not f["car"]:
+        raise ValueError("Вкажіть марку або модель авто")
+    if body.get("kind") == "car" and not (f["vin"] or f["plate"] or key):
+        raise ValueError("Вкажіть VIN, держномер або власника")
+    rows = alive(sources())
+    new = dict(f, src="cards", id=0, ref="new", date="", at="", n=len(rows), mileage="")
+    mine = people.by_client(rows).get(key, [])
+    same = next((c for c in people.by_car(rows + [new]) if new in c), [])
+    if (not key or mine) and (not f["car"] or any(r in mine or not key for r in same if r is not new)):
+        raise ValueError("Такий клієнт уже є в базі" if not f["car"] else "Така машина вже є в базі")
+    f["created_at"] = f["updated_at"] = now()
+    cid = con.execute("INSERT INTO cards (%s) VALUES (%s)" % (",".join(f), ",".join("?" * len(f))), list(f.values())).lastrowid
+    return {"ref": "cards-%d" % cid}
+
+
+def api_black_save(body):
+    f = {k: str(body.get(k) or "").strip() for k in ("name", "phone", "vin", "reason")}
+    f["vin"] = f["vin"].upper().replace(" ", "")
+    if not people.phone_key(f["phone"]) and not f["vin"]:
+        raise ValueError("Вкажіть телефон або VIN: за ними CRM впізнає клієнта")
+    if not f["reason"]:
+        raise ValueError("Вкажіть причину")
+    if body.get("id"):
+        get(body["id"], "blacklist")
+        con.execute("UPDATE blacklist SET name=?, phone=?, vin=?, reason=? WHERE id=?", list(f.values()) + [body["id"]])
+    else:
+        con.execute("INSERT INTO blacklist (name, phone, vin, reason, created_at) VALUES (?,?,?,?,?)", list(f.values()) + [now()])
+    return {"ok": True}
+
+
+def api_black_delete(bid):
+    get(bid, "blacklist")
+    con.execute("DELETE FROM blacklist WHERE id=?", (bid,))
+    return {"ok": True}
 
 
 def same_car(a, b):
@@ -285,23 +552,22 @@ def api_cars(q):
     text, res = q.get("q", "").strip(), []
     if len(text) < 2:
         return {"cars": []}
-    for r in con.execute("SELECT * FROM orders WHERE status!='trash' ORDER BY id DESC"):
-        if found(r, text) and not any(same_car(r, c) for c in res):
-            res.append({k: r[k] for k in ("car", "year", "plate", "vin", "mileage", "client", "phone")})
-            if len(res) == 6:
-                break
-    return {"cars": res}
+    for g in people.by_car(alive(sources())):
+        if found(dict(people.about_car(g), id="", client=g[0]["client"], phone=g[0]["phone"]), text):
+            res.append(dict(people.about_car(g), client=g[0]["client"], phone=g[0]["phone"], n=g[0]["n"]))
+    return {"cars": sorted(res, key=lambda c: c["n"])[:6]}
 
 
 def api_report(q):
-    """Видані машини за період: виручка, запчастини, зарплата майстрів, прибуток."""
+    """Видане за період: роботи, запчастини, зарплата майстрів, заробіток СТО з робіт."""
     a, b = day(q.get("from"), "з"), day(q.get("to"), "по")
     if not a or not b or a > b:
         raise ValueError("Перевірте дати періоду")
     rows = con.execute("SELECT * FROM orders WHERE status IN ('closed','archive') AND substr(closed_at,1,10) BETWEEN ? AND ?"
                        " ORDER BY closed_at, id", (a, b))
     orders = [out(r) for r in rows]
-    keys = ("total", "works_sum", "parts_sum", "parts_buy", "master_pay", "profit")
+    sales = [out(r) for r in con.execute("SELECT * FROM sales WHERE status='given' AND substr(given_at,1,10) BETWEEN ? AND ?"
+                                         " ORDER BY given_at, id", (a, b))]
     masters = {}
     for o in orders:
         m = masters.setdefault(o["master"], {"name": o["master"], "count": 0, "works_sum": 0, "master_pay": 0})
@@ -309,8 +575,9 @@ def api_report(q):
         for k in ("works_sum", "master_pay"):
             m[k] = calc.r2(m[k] + o["calc"][k])
     return {"from": a, "to": b, "orders": orders, "masters": sorted(masters.values(), key=lambda m: m["name"]),
-            "sum": {k: calc.r2(sum(o["calc"][k] for o in orders)) if k != "profit"
-                    else round(sum(o["calc"][k] for o in orders), 2) for k in keys}}
+            "sales": sales, "sales_sum": calc.r2(sum(o["calc"]["total"] for o in sales)),
+            "sum": {k: round(sum(o["calc"][k] for o in orders), 2)
+                    for k in ("total", "works_sum", "parts_sum", "discount", "master_pay", "earn")}}
 
 
 def api_settings(body):
@@ -342,9 +609,28 @@ def route(method, path, q, body):
               ("GET", "cars"): lambda: api_cars(q), ("GET", "report"): lambda: api_report(q),
               ("POST", "orders"): lambda: api_create(body), ("PUT", "settings"): lambda: api_settings(body),
               ("POST", "archive_closed"): lambda: api_archive_closed(body),
+              ("POST", "sales"): lambda: api_sale_create(body), ("GET", "parts"): lambda: api_parts(q),
+              ("GET", "clients"): lambda: listing("client", q), ("GET", "vehicles"): lambda: listing("car", q),
+              ("GET", "client"): lambda: api_group("client", q), ("GET", "vehicle"): lambda: api_group("car", q),
+              ("PUT", "client"): lambda: api_group_update("client", body),
+              ("PUT", "vehicle"): lambda: api_group_update("car", body),
+              ("DELETE", "client"): lambda: api_group_delete("client", body),
+              ("DELETE", "vehicle"): lambda: api_group_delete("car", body),
+              ("POST", "cards"): lambda: api_card_create(body), ("POST", "blacklist"): lambda: api_black_save(body),
               ("POST", "calc"): lambda: calc.calculate(calc.clean(body))}.get((method, p[0]))
         if fn:
             return fn()
+    if len(p) == 2 and p[0] == "blacklist" and p[1].isdigit() and method == "DELETE":
+        return api_black_delete(int(p[1]))
+    if len(p) >= 2 and p[0] == "sales" and p[1].isdigit():
+        oid = int(p[1])
+        if len(p) == 2 and method == "PUT":
+            return api_sale_update(oid, body)
+        if len(p) == 2 and method == "DELETE":
+            return api_delete(oid, "sales")
+        if len(p) == 3 and method == "POST" and p[2] in ("paid", "got", "restore", "given"):
+            return {"paid": lambda: api_paid(oid, body, "sales"), "got": lambda: api_got(oid, body, "sales"),
+                    "restore": lambda: api_restore(oid, body, "sales"), "given": lambda: api_sale_given(oid, body)}[p[2]]()
     if len(p) >= 2 and p[0] == "orders" and p[1].isdigit():
         oid = int(p[1])
         if len(p) == 2 and method == "PUT":
@@ -361,6 +647,7 @@ def route(method, path, q, body):
 # ---------- HTTP ----------
 
 FILES = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "application/javascript"),
+         "/lists.js": ("lists.js", "application/javascript"), "/cars.json": ("cars.json", "application/json"),
          "/style.css": ("style.css", "text/css"), "/favicon.svg": ("favicon.svg", "image/svg+xml")}
 
 
