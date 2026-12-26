@@ -301,7 +301,12 @@ tfoot td{font-weight:700;border-bottom:0}
 .profit b{color:var(--text)}
 .profit .neg{color:#FF8A7A}
 details summary{cursor:pointer;color:var(--accent2);font-size:13px}
-.vis{padding:8px 0;border-bottom:1px solid var(--line2);font-size:13px}
+.vis{padding:8px 10px;border-bottom:1px solid var(--line2);font-size:13px}
+button.vis{display:block;width:100%;border-width:0 0 1px;border-style:solid;background:none;text-align:left;cursor:pointer}
+button.vis:hover{background:var(--card)}
+button.vis:focus-visible{outline:2px solid var(--accent2);outline-offset:-2px}
+.vis-n{color:var(--accent2);text-decoration:underline}
+#extraBody>div:not(.vis){padding:4px 10px 0}
 .err:empty{display:none}
 #print{display:none}
 @media (max-width:900px){.grid4{grid-template-columns:1fr 1fr}}

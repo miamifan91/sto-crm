@@ -220,8 +220,8 @@ const lineSums = (l, list) => list.forEach((x, i) => {
 const partsTable = (id) => `<div class="tbl"><table class="lines p"><thead><tr><th title="Отримано">Є</th><th class="name">Назва</th><th>Артикул</th><th class="n">Кількість</th><th class="n">Вартість, ₴</th><th class="n">Сума</th><th></th></tr></thead><tbody id="${id}"></tbody></table></div>`;
 const vinHint = (v) => { const n = v.trim().length; $("#vinHint").textContent = n && n !== 17 ? `(${n} з 17 символів)` : ""; };
 
-/* back - куди повернутися після збереження, якщо наряд відкрили не з дошки */
-function openOrder(o, back) {
+/* back - куди повернутися після збереження, якщо наряд відкрили не з дошки; showExtra - одразу розгорнути візити */
+function openOrder(o, back, showExtra) {
   const isNew = !o;
   o = o || {status: "yard", date_in: today(), pay: "none", data: {works: [], parts: [], over: {}, percent: null}};
   const works = o.data.works.map((x) => ({...x})), parts = o.data.parts.map((x) => ({...x})), over = {...o.data.over};
@@ -350,11 +350,22 @@ function openOrder(o, back) {
       attempt(async () => { await api("orders/" + o.id, "DELETE"); await finish(); });
   };
   $("#extra").addEventListener("toggle", async () => {
+    if (!$("#extra").open) return;
     const r = await attempt(() => api(`orders/${o.id}/extra`));
     if (!r || !form.isConnected) return;
-    $("#extraBody").innerHTML = (r.visits.length ? r.visits.map((v) => `<div class="vis"><b>${dmy(v.date_in)}</b>, № ${v.id}${v.mileage ? `, ${esc(v.mileage)} км` : ""}, ${money(v.calc.total)}<br>${esc(v.data.works.concat(v.data.parts).map((x) => x.name).join("; "))}</div>`).join("") : `<div class="vis">Інших візитів цієї машини немає.</div>`)
+    $("#extraBody").innerHTML = (r.visits.length ? r.visits.map((v, i) => `<button type="button" class="vis" data-v="${i}"><b>${dmy(v.date_in)}</b>, <span class="vis-n">наряд № ${v.id}</span>${v.mileage ? `, ${esc(v.mileage)} км` : ""}, ${money(v.calc.total)}<br>${esc(v.data.works.concat(v.data.parts).map((x) => x.name).join("; "))}</button>`).join("") : `<div class="vis">Інших візитів цієї машини немає.</div>`)
       + r.history.map((h) => `<div>${dm(h.at)} ${h.at.slice(11, 16)}: ${statusName(h.status_to)}</div>`).join("");
+    // старий наряд відкривається тут же, «Назад» повертає до цього наряду зі свіжими даними
+    $$("[data-v]", form).forEach((b) => (b.onclick = async () => {
+      if (await mayLeave()) openOrder(r.visits[b.dataset.v], async () => {
+        const cur = await attempt(() => api("orders/" + o.id));
+        if (cur) openOrder(cur, back, true); else dlg.close();
+      });
+    }));
+    if (showExtra) $("#extra").scrollIntoView({block: "center"});
+    showExtra = false;
   });
+  if (showExtra) $("#extra").open = true;
 }
 
 /* ---------- друк: лише те, що має бачити клієнт ---------- */

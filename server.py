@@ -633,6 +633,8 @@ def route(method, path, q, body):
                     "restore": lambda: api_restore(oid, body, "sales"), "given": lambda: api_sale_given(oid, body)}[p[2]]()
     if len(p) >= 2 and p[0] == "orders" and p[1].isdigit():
         oid = int(p[1])
+        if len(p) == 2 and method == "GET":
+            return out(get(oid))
         if len(p) == 2 and method == "PUT":
             return api_update(oid, body)
         if len(p) == 2 and method == "DELETE":
