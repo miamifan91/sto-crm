@@ -21,18 +21,17 @@ function payTag(c) {
   return c.paid ? ["part", "Доплатити " + money(c.balance)] : ["none", "Не оплачено"];
 }
 
+/* Рядок списку: кожне замовлення - одна машина */
 function card(o) {
   const p = o.data.parts, c = o.calc, [cls, text] = payTag(c), wait = p.filter((x) => !x.got && x.back < x.qty).length, trash = o.status === "trash";
-  return `<div class="card" data-id="${o.id}" ${trash ? "" : 'role="button" tabindex="0"'}>
-    <div class="no"><span>№ П-${o.id} від ${dmy(o.date_in)}</span>${wait ? `<span class="wait">Чекаємо ${wait}</span>` : ""}</div>
-    <span class="t">${esc([o.car, o.year].filter(Boolean).join(", ")) || "Машину не вказано"}</span>
-    ${o.plate ? `<span class="plate">${esc(o.plate)}</span>` : ""}
-    ${o.vin ? `<span class="vin">VIN ${esc(o.vin)}</span>` : ""}
-    ${o.supplier ? `<span class="person">${esc(o.supplier)}</span>` : ""}
-    <ul>${p.slice(0, 6).map((x) => `<li class="${x.back >= x.qty && x.back ? "gone" : ""}">${esc(x.name || x.art) || "Без назви"}${x.back ? `<span class="backtag">повернено${x.qty !== 1 ? ` ${val(x.back)} з ${val(x.qty)}` : ""}</span>` : ""}</li>`).join("")}${p.length > 6 ? `<li>ще ${p.length - 6}</li>` : ""}</ul>
-    <div class="meta"><span>${c.back ? "Повернення " + money(c.back) : ""}</span><span class="sum">${money(c.due)}</span></div>
-    <div class="meta"><span class="pay ${cls}">${text}</span></div>
-    ${trash ? `<button type="button" class="fin" data-restore>Повернути з кошика</button>` : c.balance ? `<button type="button" class="fin" data-paid>${c.balance > 0 ? "Позначити оплаченим" : "Гроші повернули"}</button>` : ""}
+  const part = (x) => `<span class="${x.back && x.back >= x.qty ? "gone" : ""}">${esc(x.name || x.art) || "Без назви"}</span>${x.back ? `&nbsp;<span class="backtag">повернено${x.qty !== 1 ? ` ${val(x.back)} з ${val(x.qty)}` : ""}</span>` : ""}`;
+  return `<div class="srow" data-id="${o.id}" ${trash ? "" : 'role="button" tabindex="0"'}>
+    <div class="s-no"><b>№ П-${o.id}</b><div class="sub">${dmy(o.date_in)}</div></div>
+    <div class="s-car"><b>${esc([o.car, o.year].filter(Boolean).join(", ")) || "Машину не вказано"}</b>${o.plate ? ` <span class="plate in">${esc(o.plate)}</span>` : ""}${o.vin ? `<div class="sub">VIN ${esc(o.vin)}</div>` : ""}</div>
+    <div class="s-sup">${esc(o.supplier) || `<span class="sub">Не вказано</span>`}</div>
+    <div class="s-parts">${p.map(part).join(", ")}${wait ? `<div class="wait">Ще не отримано: ${wait}</div>` : ""}</div>
+    <div class="s-sum"><b>${money(c.due)}</b>${c.back ? `<div class="sub">повернення ${money(c.back)}</div>` : ""}</div>
+    <div class="s-pay"><span class="pay ${cls}">${text}</span>${trash ? `<button type="button" class="fin" data-restore>Повернути з кошика</button>` : c.balance ? `<button type="button" class="fin" data-paid>${c.balance > 0 ? "Позначити оплаченим" : "Гроші повернули"}</button>` : ""}</div>
   </div>`;
 }
 
@@ -45,7 +44,7 @@ function render() {
     + S.suppliers.map((s, i) => `<div class="st ${supplier === s.key ? "on" : ""}"><button class="st-b" data-s="${i}" ${many ? "" : "disabled"}><span>${esc(supplierName(s))}: ${owes(s.balance).toLowerCase()}</span><b class="${s.balance > 0 ? "owe" : ""}">${money(Math.abs(s.balance))}</b></button>
       ${s.open ? `<button class="fin" data-settle="${i}">Розрахуватися за все</button>` : ""}</div>`).join("");
   const next = Math.min(PAGE, S.count - S.list.length);
-  $("#list").innerHTML = S.list.map(card).join("")
+  $("#list").innerHTML = (S.list.length ? `<div class="srow s-head" aria-hidden="true"><div>Замовлення</div><div>Машина</div><div>Постачальник</div><div>Деталі</div><div class="s-sum">До сплати</div><div>Оплата</div></div>` : "") + S.list.map(card).join("")
     + (next > 0 ? `<button class="btn more-cards" id="more">Показати наступні ${next} ${plural(next, "замовлення", "замовлення", "замовлень")}</button>` : "")
     || `<div class="sub">${mode === "trash" ? "Кошик порожній." : $("#q").value.trim() || mode || supplier !== null ? "Нічого не знайдено." : "Замовлень ще немає. Натисніть «+ Нове замовлення» і вставте повідомлення зі списком деталей."}</div>`;
 }
