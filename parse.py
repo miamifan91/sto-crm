@@ -21,7 +21,9 @@ TOTAL = re.compile(r"^(?:итого|итог|всего|всього|усьог�
 WORK = re.compile(r"^(?:работ[аы]|робот[аи])(?![^\W\d_])", re.I)
 MINUS = re.compile(r"^(?:скидка|знижка|предоплата|передоплата|аванс|оплачено|сплачено)(?![^\W\d_])", re.I)
 REFUSED = re.compile(r"(?<![^\W\d_])(?:не\s+(?:заказ|замовл|бер[её]м|беремо|нужн|нужен|треба|потріб|надо)|отмена|відміна|скасован)", re.I)
-SHOP = re.compile(r"(?<![^\W\d_])(?:магазин|доставк)", re.I)
+SHOP = re.compile(r"(?<![^\W\d_])(?:магазин|склад[ауі]?(?![^\W\d_])|доставк)", re.I)
+# «С магазина нашего 300»: деталь зі свого складу СТО, постачальнику за неї не платять
+OWN = re.compile(r"(?<![^\W\d_])(?:(?:наш|сво)[а-яіїє]*\s+(?:магазин|склад)|(?:магазин|склад)[а-яіїє]*\s+(?:наш|сво))", re.I)
 FOR_ALL = re.compile(r"[\s,(–—-]+(?:за\s+)?(?:все|всё|всі|усі|усе|вместе|разом)\)?\s*[–—:-]*\s*$", re.I)
 # «фильтра» окремим рядком, а далі «м 250», «в 350»: скорочення мають сенс лише разом із заголовком
 FILTER = re.compile(r"^(?:(фильтр)|фільтр)(?:а|ы|и|ов|ів)?\s*:?$", re.I)
@@ -203,6 +205,7 @@ def car_line(s):
 def parse(text):
     res = {"brand": "", "model": "", "year": "", "plate": "", "vin": "", "parts": [], "ignored": [], "totals": []}
     parts, works, mark = res["parts"], 0.0, 0.0
+    own = False                                                # рядки під заголовком «З нашого складу»
     head, waiting = "", False                                  # заголовок групи і чи ще стоїть він рядком без ціни
 
     def skip(line, why):
@@ -214,7 +217,7 @@ def parse(text):
     for raw in str(text).splitlines():
         s = simple(raw)
         if not re.search(r"\w", s):
-            head = ""
+            head, own = "", False
             continue
         if re.fullmatch(r"\d{1,2}:\d\d|\d{1,2}\.\d{1,2}\.\d{2,4}(?:,? \d{1,2}:\d\d)?", s) or re.fullmatch(r"\+?[\d ()-]{10,}", s) \
                 and 10 <= len(re.sub(r"\D", "", s)) <= 12:
@@ -243,11 +246,12 @@ def parse(text):
             continue
 
         if TOTAL.match(s):
+            own = False
             nums = re.findall(NUM, s)
             if nums:
                 said, now = number(nums[-1]), summa()
                 fits = (now, r2(now + works), r2(now + works - mark))
-                res["totals"].append({"said": said, "counted": now, "ok": any(abs(said - x) < 0.005 for x in fits)})
+                res["totals"].append({"said": said, "counted": now, "extra": r2(works), "ok": any(abs(said - x) < 0.005 for x in fits)})
                 mark = now + works
             continue
         if WORK.match(s):
@@ -260,6 +264,12 @@ def parse(text):
 
         if REFUSED.search(s):
             skip(s, "позначено, що не замовляємо")
+            continue
+        if own or OWN.search(s):
+            mine = split_items(s)
+            own = own or mine[0]["price"] is None
+            works += sum(p["qty"] * (p["price"] or 0) for p in mine)     # «Итого» може їх включати
+            skip(s, "зі свого складу, постачальнику не платимо")
             continue
 
         if not parts:

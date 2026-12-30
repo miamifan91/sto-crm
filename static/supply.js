@@ -164,7 +164,7 @@ function openSupply(o) {
     $("#msg").value = ""; $("#paste").open = false;
     const check = r.parts.filter((p) => p.check).length;
     if (check) notes.push(["bad", `Перевірте позначені рядки: ${check}`]);
-    for (const t of r.totals) if (!t.ok) notes.push(["bad", `У повідомленні «Разом» ${money(t.said)}, а за списком виходить ${money(t.counted)}. Різниця ${money(Math.abs(t.said - t.counted))}`]);
+    for (const t of r.totals) if (!t.ok) notes.push(["bad", `У повідомленні «Разом» ${money(t.said)}, а за списком виходить ${money(t.counted + t.extra)}${t.extra ? ` (з них ${money(t.extra)} не для постачальника)` : ""}. Різниця ${money(Math.abs(t.said - t.counted - t.extra))}`]);
     if (r.totals.length && r.totals.every((t) => t.ok)) notes.push(["ok", "Сума збігається з повідомленням"]);
     for (const i of r.ignored) notes.push(["", `Не додано: «${i.text}» (${i.why})`]);
     $("#found").innerHTML = `<div class="found"><b>${r.parts.length ? `Додано ${r.parts.length} ${plural(r.parts.length, "деталь", "деталі", "деталей")}` : "Деталей не знайдено"}</b>${notes.map(([c, t]) => `<div class="${c}">${esc(t)}</div>`).join("")}</div>`;
