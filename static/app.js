@@ -524,6 +524,8 @@ $("#btnParts").onclick = () => S && openParts();
 $("#btnClients").onclick = () => S && openList("client");
 $("#btnCars").onclick = () => S && openList("car");
 $("#btnTrash").onclick = openTrash;
+window.name = "sto-crm";
+tabLink($("#btnSupply"), "sto-supply");
 $("#btnUpd").onclick = openUpdate;
 $("#btnBug").onclick = openBug;
 $("#btnSettings").onclick = () => S && openSettings();

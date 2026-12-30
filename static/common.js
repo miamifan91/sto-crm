@@ -34,6 +34,21 @@ async function api(path, method = "GET", data) {
 }
 const attempt = async (fn) => { try { return await fn(); } catch (e) { await ask({title: "Не вдалося", text: e.message, ok: "Зрозуміло", only: true}); } };
 
+/* CRM і постачання - дві окремі вкладки. Якщо потрібна вже відкрита, переходимо в неї
+   без перезавантаження, щоб не пропало незбережене. */
+function tabLink(a, name) {
+  a.addEventListener("click", (e) => {
+    if (e.ctrlKey || e.shiftKey || e.metaKey) return;
+    const w = window.open("", name);
+    if (!w) return;                            // браузер заблокував вкладку: спрацює звичайне посилання
+    e.preventDefault();
+    let blank = true;
+    try { blank = w.location.pathname !== new URL(a.href).pathname; } catch (err) { /* там чужа сторінка */ }
+    if (blank) w.location = a.href;
+    w.focus();
+  });
+}
+
 /* ---------- вікна ---------- */
 let guard = null;
 function show(html, wide) {

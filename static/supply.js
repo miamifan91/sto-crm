@@ -5,7 +5,7 @@ let mode = "", supplier = null, limit = PAGE, seq = 0;
 
 async function load() {
   const n = ++seq;
-  const r = await api("supplies?" + new URLSearchParams({q: $("#q").value, limit, ...(mode ? {[mode]: 1} : {}), ...(supplier === null ? {} : {supplier})}));
+  const r = await api("supplies?" + new URLSearchParams({q: $("#q").value, limit, ...(mode ? {mode} : {}), ...(supplier === null ? {} : {supplier})}));
   if (n !== seq) return;
   if (S && S.version !== r.version && !dlg.open && !cfm.open) return location.reload();
   if (supplier !== null && !r.suppliers.some((s) => s.key === supplier)) { supplier = null; S = r; return load(); }
@@ -13,9 +13,8 @@ async function load() {
   render();
 }
 const supplierName = (s) => s.name || (S.suppliers.length > 1 ? "Постачальника не вказано" : "Постачальник");
-/* Борг словами: плюс - винні ми, мінус - винен постачальник */
-const owes = (v) => v > 0 ? "Ми винні" : v < 0 ? "Винен нам" : "Розраховано";
 function payTag(c) {
+  if (!c.balance && c.unknown) return ["none", "Не всі ціни вказано"];
   if (!c.balance) return ["full", c.due || c.paid ? "Оплачено" : "Усе повернено"];
   if (c.balance < 0) return ["part", "Постачальник винен " + money(-c.balance)];
   return c.paid ? ["part", "Доплатити " + money(c.balance)] : ["none", "Не оплачено"];
@@ -31,30 +30,44 @@ function card(o) {
     <div class="s-sup">${esc(o.supplier) || `<span class="sub">Не вказано</span>`}</div>
     <div class="s-parts">${p.map(part).join(", ")}${wait ? `<div class="wait">Ще не отримано: ${wait}</div>` : ""}</div>
     <div class="s-sum"><b>${money(c.due)}</b>${c.back ? `<div class="sub">повернення ${money(c.back)}</div>` : ""}</div>
-    <div class="s-pay"><span class="pay ${cls}">${text}</span>${trash ? `<button type="button" class="fin" data-restore>Повернути з кошика</button>` : c.balance ? `<button type="button" class="fin" data-paid>${c.balance > 0 ? "Позначити оплаченим" : "Гроші повернули"}</button>` : ""}</div>
+    <div class="s-pay"><span class="pay ${cls}">${text}${c.closed && o.paid_at ? " " + dmy(o.paid_at) : ""}</span>${trash ? `<button type="button" class="fin" data-restore>Повернути з кошика</button>` : c.balance ? `<button type="button" class="fin" data-paid>${c.balance > 0 ? "Позначити оплаченим" : "Гроші повернули"}</button>` : c.closed && c.paid ? `<button type="button" class="fin" data-undo>Скасувати оплату</button>` : ""}</div>
   </div>`;
 }
 
 function render() {
   $("#demo").hidden = !S.demo;
-  $$("#mode button").forEach((b) => b.classList.toggle("on", b.dataset.m === mode));
+  $$("#mode button").forEach((b) => {
+    const k = b.dataset.m;
+    b.classList.toggle("on", k === mode);
+    b.textContent = {"": "В роботі", archive: "Архів", trash: "Кошик"}[k] + (S.counts[k || "work"] ? ` ${S.counts[k || "work"]}` : "");
+  });
+  // борги: лише постачальники, з якими є незакриті розрахунки; загальна сума - якщо таких кілька
+  const debts = S.suppliers.map((s, i) => ({...s, i})).filter((s) => s.balance || s.open || s.key === supplier);
+  const owes = (v, who) => v > 0 ? `Ми винні${who}` : v < 0 ? `Нам винні${who}` : `Розраховано${who}`;
   $("#supp").hidden = !S.suppliers.length || mode === "trash";
-  const many = S.suppliers.length > 1;
-  $("#supp").innerHTML = (many ? `<button class="st all ${supplier === null ? "on" : ""}" data-s=""><span>Усі постачальники: ${owes(S.balance).toLowerCase()}</span><b>${money(Math.abs(S.balance))}</b></button>` : "")
-    + S.suppliers.map((s, i) => `<div class="st ${supplier === s.key ? "on" : ""}"><button class="st-b" data-s="${i}" ${many ? "" : "disabled"}><span>${esc(supplierName(s))}: ${owes(s.balance).toLowerCase()}</span><b class="${s.balance > 0 ? "owe" : ""}">${money(Math.abs(s.balance))}</b></button>
-      ${s.open ? `<button class="fin" data-settle="${i}">Розрахуватися за все</button>` : ""}</div>`).join("");
+  $("#supp").innerHTML = !debts.length ? `<div class="sub">Боргів перед постачальниками немає.</div>` : debts.map((s) => `<div class="st ${supplier === s.key ? "on" : ""}"><button class="st-b" data-s="${s.i}" title="${supplier === s.key ? "Показати всіх" : "Показати лише його замовлення"}"><span>${owes(s.balance, ": ")}${esc(supplierName(s))}</span><b class="${s.balance > 0 ? "owe" : ""}">${money(Math.abs(s.balance))}</b></button>
+      ${s.open ? `<button class="fin" data-settle="${s.i}">Розрахуватися за все</button>` : ""}</div>`).join("")
+    + (debts.length > 1 ? `<div class="st sumall"><span>${owes(S.balance, " разом")}</span><b>${money(Math.abs(S.balance))}</b></div>` : "");
+  const other = mode === "" ? "archive" : mode === "archive" ? "" : null, asked = $("#q").value.trim() || supplier !== null;
+  const elsewhere = asked && other !== null && S.counts[other || "work"] ? `<button class="lnkb go" data-go="${other}">${other ? "Знайдено в архіві" : "Знайдено в роботі"}: ${S.counts[other || "work"]}</button>` : "";
   const next = Math.min(PAGE, S.count - S.list.length);
-  $("#list").innerHTML = (S.list.length ? `<div class="srow s-head" aria-hidden="true"><div>Замовлення</div><div>Машина</div><div>Постачальник</div><div>Деталі</div><div class="s-sum">До сплати</div><div>Оплата</div></div>` : "") + S.list.map(card).join("")
+  $("#list").innerHTML = (S.list.length ? `<div class="srow s-head" aria-hidden="true"><div>Замовлення</div><div>Машина</div><div>Постачальник</div><div>Деталі</div><div class="s-sum">${mode === "archive" ? "Сума" : "До сплати"}</div><div>Оплата</div></div>` : "") + S.list.map(card).join("")
     + (next > 0 ? `<button class="btn more-cards" id="more">Показати наступні ${next} ${plural(next, "замовлення", "замовлення", "замовлень")}</button>` : "")
-    || `<div class="sub">${mode === "trash" ? "Кошик порожній." : $("#q").value.trim() || mode || supplier !== null ? "Нічого не знайдено." : "Замовлень ще немає. Натисніть «+ Нове замовлення» і вставте повідомлення зі списком деталей."}</div>`;
+    + (S.list.length ? "" : `<div class="sub">${mode === "trash" ? "Кошик порожній." : asked ? "Нічого не знайдено." : mode === "archive" ? "Архів порожній. Сюди самі переходять оплачені замовлення." : S.counts.archive ? "Усі замовлення оплачено, вони в архіві." : "Замовлень ще немає. Натисніть «+ Нове замовлення» і вставте повідомлення зі списком деталей."}</div>`)
+    + (mode === "archive" && S.count ? `<div class="sub asum">Усього в списку: ${S.count} на суму <b>${money(S.sum)}</b></div>` : "") + elsewhere;
 }
 
 const find = (el) => S.list.find((o) => o.id === +el.closest("[data-id]")?.dataset.id);
 $("#list").addEventListener("click", (e) => {
   if (e.target.id === "more") { limit += PAGE; return attempt(load); }
+  if (e.target.dataset.go !== undefined) { mode = e.target.dataset.go; limit = PAGE; return attempt(load); }
   const o = find(e.target);
   if (!o) return;
   if (e.target.closest("[data-restore]")) return attempt(async () => { await api(`supplies/${o.id}/restore`, "POST"); await load(); });
+  if (e.target.closest("[data-undo]")) return attempt(async () => {
+    if (!await ask({title: "Скасувати оплату?", text: `Замовлення № П-${o.id} повернеться в роботу, а ${money(o.calc.paid)} знову стануть боргом.`, ok: "Скасувати оплату", cancel: "Залишити"})) return;
+    try { await api(`supplies/${o.id}/paid`, "POST", {rev: o.rev, undo: true}); } finally { await load(); }
+  });
   if (e.target.closest("[data-paid]")) return attempt(async () => {
     try { await api(`supplies/${o.id}/paid`, "POST", {rev: o.rev}); } finally { await load(); }
   });
@@ -71,7 +84,8 @@ $("#supp").addEventListener("click", async (e) => {
       attempt(async () => { try { await api("supply_settle", "POST", {supplier: s.key, balance: v}); } finally { await load(); } });
     return;
   }
-  supplier = b.dataset.s === "" ? null : S.suppliers[b.dataset.s].key;
+  const key = b.dataset.s === "" ? null : S.suppliers[b.dataset.s].key;
+  supplier = key === supplier ? null : key;                 // повторне натискання показує всіх
   limit = PAGE; attempt(load);
 });
 
@@ -244,6 +258,8 @@ function printSupply(o) {
     <div class="sign"><div>Постачальник</div><div>Отримав</div></div>`);
 }
 
+tabLink($("#toCrm"), "sto-crm");
+window.name = "sto-supply";
 let qTimer = null;
 $("#q").addEventListener("input", () => { limit = PAGE; clearTimeout(qTimer); qTimer = setTimeout(() => attempt(load), 200); });
 $("#mode").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) { mode = b.dataset.m; limit = PAGE; attempt(load); } });

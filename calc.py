@@ -92,4 +92,8 @@ def calc_supply(d, paid):
     """balance > 0 - СТО винне постачальнику, < 0 - постачальник винен СТО (повернули вже оплачене)."""
     total = r2(sum(r2(p["qty"] * (p["price"] or 0)) for p in d["parts"]))
     due = r2(sum(r2((p["qty"] - p["back"]) * (p["price"] or 0)) for p in d["parts"]))
-    return {"total": total, "back": round(total - due, 2), "due": due, "paid": paid, "balance": round(due - paid, 2)}
+    balance = round(due - paid, 2)
+    # деталь без ціни: сума ще невідома, тому таке замовлення не закрите
+    unknown = any(p["price"] is None and p["back"] < p["qty"] for p in d["parts"])
+    return {"total": total, "back": round(total - due, 2), "due": due, "paid": paid, "balance": balance,
+            "unknown": unknown, "closed": not balance and not unknown}

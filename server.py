@@ -113,7 +113,7 @@ CREATE TABLE IF NOT EXISTS supplies (
   brand TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', car TEXT NOT NULL DEFAULT '',
   year TEXT NOT NULL DEFAULT '', plate TEXT NOT NULL DEFAULT '', vin TEXT NOT NULL DEFAULT '',
   supplier TEXT NOT NULL DEFAULT '', date_in TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '',
-  message TEXT NOT NULL DEFAULT '', data TEXT NOT NULL, paid REAL NOT NULL DEFAULT 0,
+  message TEXT NOT NULL DEFAULT '', data TEXT NOT NULL, paid REAL NOT NULL DEFAULT 0, paid_at TEXT,
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS blacklist (
@@ -415,6 +415,13 @@ def out_supply(r):
     return o
 
 
+def saved_supply(oid):
+    """Після кожної зміни: розраховане замовлення отримує дату і йде в архів, інакше повертається в роботу."""
+    o = out_supply(get(oid, "supplies"))
+    con.execute("UPDATE supplies SET paid_at=? WHERE id=?", ((o["paid_at"] or now()) if o["calc"]["closed"] else None, oid))
+    return out_supply(get(oid, "supplies"))
+
+
 def clean_supply(body):
     f = clean_car(body, SUPPLY_TEXT)
     f["supplier"] = " ".join(f["supplier"].split())
@@ -432,7 +439,7 @@ def clean_supply(body):
 def api_supplies(q):
     """Замовлення і борги за постачальниками. Борг рахуємо за всіма, а не лише за знайденими."""
     text, limit = q.get("q", ""), max(1, int(q.get("limit", 20)))
-    trash = bool(q.get("trash"))
+    mode = q.get("mode") if q.get("mode") in ("archive", "trash") else "work"
     rows = [out_supply(r) for r in con.execute("SELECT * FROM supplies ORDER BY date_in DESC, id DESC")]
     alive_rows = [o for o in rows if o["status"] != "trash"]
     names = {}
@@ -441,18 +448,19 @@ def api_supplies(q):
         s["count"] += 1
         s["open"] += bool(o["calc"]["balance"])
         s["balance"] = round(s["balance"] + o["calc"]["balance"], 2)
-    res = []
-    for o in rows if trash else alive_rows:
-        if trash and o["status"] != "trash" or q.get("open") and not o["calc"]["balance"]:
-            continue
+    res = {"work": [], "archive": [], "trash": []}
+    for o in rows:
         if "supplier" in q and norm(o["supplier"]) != q["supplier"]:
             continue
         h = "|".join(norm(x) for x in [o["id"], o["car"], o["plate"], o["vin"], o["supplier"]]
                      + [p["name"] + "|" + p["art"] for p in o["data"]["parts"]])
         if all(norm(w) in h for w in text.split()):
-            res.append(o)
+            res["trash" if o["status"] == "trash" else "archive" if o["calc"]["closed"] else "work"].append(o)
+    res["archive"].sort(key=lambda o: o["paid_at"] or "", reverse=True)
+    found_rows = res[mode]
     return {"version": updater.VERSION, "settings": settings(), "demo": DEMO, "own_cars": own_cars(), "blacklist": [],
-            "count": len(res), "list": res[:limit], "balance": round(sum(s["balance"] for s in names.values()), 2),
+            "counts": {k: len(v) for k, v in res.items()}, "sum": calc.r2(sum(o["calc"]["due"] for o in found_rows)),
+            "count": len(found_rows), "list": found_rows[:limit], "balance": round(sum(s["balance"] for s in names.values()), 2),
             "suppliers": sorted(names.values(), key=lambda s: (not s["name"], s["name"].lower()))}
 
 
@@ -460,7 +468,7 @@ def api_supply_create(body):
     f = clean_supply(body)
     f.update(status="open", created_at=now(), updated_at=now())
     oid = con.execute("INSERT INTO supplies (%s) VALUES (%s)" % (",".join(f), ",".join("?" * len(f))), list(f.values())).lastrowid
-    return out_supply(get(oid, "supplies"))
+    return saved_supply(oid)
 
 
 def api_supply_update(oid, body):
@@ -472,12 +480,13 @@ def api_supply_update(oid, body):
     f = clean_supply(body)
     f["updated_at"] = now()
     con.execute("UPDATE supplies SET %s, rev=rev+1 WHERE id=?" % ",".join(k + "=?" for k in f), list(f.values()) + [oid])
-    return out_supply(get(oid, "supplies"))
+    return saved_supply(oid)
 
 
 def settle(r):
     due = out_supply(r)["calc"]["due"]
     con.execute("UPDATE supplies SET paid=?, updated_at=?, rev=rev+1 WHERE id=?", (due, now(), r["id"]))
+    return saved_supply(r["id"])
 
 
 def api_supply_paid(oid, body):
@@ -485,8 +494,10 @@ def api_supply_paid(oid, body):
     r = get(oid, "supplies")
     if r["status"] == "trash" or body.get("rev") != r["rev"]:
         raise Conflict("Це замовлення щойно змінили в іншому вікні. Перевірте суму ще раз.")
-    settle(r)
-    return out_supply(get(oid, "supplies"))
+    if body.get("undo") is True:                 # оплату позначили помилково
+        con.execute("UPDATE supplies SET paid=0, updated_at=?, rev=rev+1 WHERE id=?", (now(), oid))
+        return saved_supply(oid)
+    return settle(r)
 
 
 def api_supply_settle(body):

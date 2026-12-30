@@ -398,7 +398,9 @@ td.rx{padding:0 4px;width:36px;text-align:right}
 a.btn{display:inline-flex;align-items:center;color:inherit;text-decoration:none}
 .supp{display:flex;flex-wrap:wrap;gap:12px;padding:0 28px 18px}
 .supp .st{min-width:210px;text-align:left}.supp .st.on{border-color:var(--accent)}
-.supp .st.all{cursor:pointer}
+.supp .st.sumall{background:none;border-style:dashed}
+.asum{text-align:right;padding:4px 16px}.asum b{color:var(--text)}
+.lnkb.go{align-self:flex-start;padding:4px 0;font-size:13px}
 .st-b{display:flex;flex-direction:column;gap:4px;padding:0;border:0;background:none;text-align:left;cursor:pointer}
 .st-b:disabled{cursor:default}
 .st-b:focus-visible,.st.all:focus-visible,.seg button:focus-visible,.lnkb:focus-visible{outline:2px solid var(--accent2);outline-offset:2px}
