@@ -20,6 +20,14 @@ SEP = " \t,;:-–—=."
 TOTAL = re.compile(r"^(?:итого|итог|всего|всього|усього|разом|загалом|сумма|сума|до сплати|к оплате|total)(?![^\W\d_])", re.I)
 WORK = re.compile(r"^(?:работ[аы]|робот[аи])(?![^\W\d_])", re.I)
 MINUS = re.compile(r"^(?:скидка|знижка|предоплата|передоплата|аванс|оплачено|сплачено)(?![^\W\d_])", re.I)
+REFUSED = re.compile(r"(?<![^\W\d_])(?:не\s+(?:заказ|замовл|бер[её]м|беремо|нужн|нужен|треба|потріб|надо)|отмена|відміна|скасован)", re.I)
+SHOP = re.compile(r"(?<![^\W\d_])(?:магазин|доставк)", re.I)
+FOR_ALL = re.compile(r"[\s,(–—-]+(?:за\s+)?(?:все|всё|всі|усі|усе|вместе|разом)\)?\s*[–—:-]*\s*$", re.I)
+# «фильтра» окремим рядком, а далі «м 250», «в 350»: скорочення мають сенс лише разом із заголовком
+FILTER = re.compile(r"^(?:(фильтр)|фільтр)(?:а|ы|и|ов|ів)?\s*:?$", re.I)
+FILTERS = [("м", "масляный", "масляний"), ("в", "воздушный", "повітряний"), ("п", "воздушный", "повітряний"),
+           ("с", "салонный", "салонний"), ("т", "топливный", "паливний")]
+SIDE = re.compile(r"^(?:перед|зад|лев|лів|прав|верх|ниж|низ|внутр|наруж|зовн)[а-яіїєґ]*\.?$", re.I)
 YEAR = re.compile(r"(?<![\w.,])(19[89]\d|20[0-4]\d)(?![\w])\s*(?:(?:год[ау]?|г|рік|року|р)(?![^\W\d_])\.?)?", re.I)
 YEAR_LINE = re.compile(r"^(?:год|рік|г\.?в\.?|р\.?в\.?)?(?:\s+(?:выпуска|випуску))?[\s:.-]*(19[89]\d|20[0-4]\d)\s*(?:год[ау]?|г|рік|року|р)?\.?$", re.I)
 VIN = re.compile(r"(?<![A-Z0-9])(?=[A-Z0-9]*\d)(?=[A-Z0-9]*[A-Z])[A-HJ-NPR-Z0-9]{17}(?![A-Z0-9])")
@@ -75,8 +83,32 @@ def part(name, qty=1, price=None, check=""):
     return {"name": tidy(name), "art": "", "qty": qty, "price": price, "check": check}
 
 
+def under(head, name):
+    """Назва для короткого рядка під заголовком або None, якщо рядок самостійний."""
+    f = FILTER.match(head)
+    if f:
+        low = name.lower().strip(" .")
+        for short, ru, uk in FILTERS:
+            word = ru if f[1] else uk
+            if low == short or len(low) > 2 and word.startswith(low[:3]):
+                return ("Фильтр " if f[1] else "Фільтр ") + word
+    return "%s %s" % (head.strip(SEP), name.lower()) if SIDE.match(name) else None
+
+
 def item(s):
     """Один рядок -> деталь. Ціна зазвичай у кінці; «2 шт», «3500x2», «по 750» розуміються."""
+    note = re.search(r"(?<=[\d.нk₴к])\s*\(([^()]*[^\W\d_]{3}[^()]*)\)\s*$", s)
+    if note and not re.search(PCS, note[1], re.I):               # «бампер 7500 (б/у оригінал)»
+        r = item(s[:note.start()])
+        if r["price"] is not None:
+            return dict(r, name="%s (%s)" % (r["name"], note[1].strip()))
+    r = plain(s)
+    if r["price"] is not None:
+        r["name"] = FOR_ALL.sub("", r["name"])
+    return r
+
+
+def plain(s):
     foreign = "Ціна, схоже, не в гривнях. " if re.search(r"[$€]|(?<![^\W\d_])(?:usd|eur|евро|євро|дол)", s, re.I) else ""
     t = re.sub(r"\s*[$€]\s*", " ", s).strip() if foreign else s
 
@@ -89,7 +121,8 @@ def item(s):
         if 0 < qty <= 100 and (m["t"] or m["ap"] or m["bp"] or (qty <= 20 and price >= 50)):
             total = number(m["t"], m["tk"]) if m["t"] else None
             bad = total is not None and abs(total - r2(qty * price)) > 0.005
-            return part(t[:m.start()], qty, price, foreign + ("У повідомленні вийшло %s, а за розрахунком %s"
+            name = re.sub(r"\(?\s*(?<!\d)%s\s*%s\s*\)?" % (show(qty), PCS), " ", t[:m.start()], flags=re.I)   # «(2 шт.) - 1350x2»
+            return part(name, qty, price, foreign + ("У повідомленні вийшло %s, а за розрахунком %s"
                                                               % (show(total), show(qty * price)) if bad else ""))
 
     # кількість у штуках окремо від ціни
@@ -151,10 +184,15 @@ def car_line(s):
         if not hit:
             return None
         brand, rest = hit[1], s
+    # «PAJERO/MONTERO SPORT» - дві назви однієї моделі
+    twin = re.match(r"([^\s/]+)/[^\s/]+(.*)$", rest)
+    if twin and any((twin[1] + twin[2]).lower().startswith(m.lower()) for m in MODELS.get(brand, ())):
+        rest = twin[1] + twin[2]
     tail = rest
     for m in MODELS.get(brand, ()):
         if rest.lower().startswith(m.lower()) and not rest[len(m):len(m) + 1].isalnum():
             tail = rest[len(m):]
+            rest = m + tail                                    # назва, як у списку: «FORESTER» -> «Forester»
             break
     # «Ford фільтр 800» - це деталь, а не модель
     if re.search(r"[а-яіїєґ]{3}", tail.lower()) and item(tail)["price"] is not None:
@@ -165,6 +203,7 @@ def car_line(s):
 def parse(text):
     res = {"brand": "", "model": "", "year": "", "plate": "", "vin": "", "parts": [], "ignored": [], "totals": []}
     parts, works, mark = res["parts"], 0.0, 0.0
+    head, waiting = "", False                                  # заголовок групи і чи ще стоїть він рядком без ціни
 
     def skip(line, why):
         res["ignored"].append({"text": line, "why": why})
@@ -175,6 +214,7 @@ def parse(text):
     for raw in str(text).splitlines():
         s = simple(raw)
         if not re.search(r"\w", s):
+            head = ""
             continue
         if re.fullmatch(r"\d{1,2}:\d\d|\d{1,2}\.\d{1,2}\.\d{2,4}(?:,? \d{1,2}:\d\d)?", s) or re.fullmatch(r"\+?[\d ()-]{10,}", s) \
                 and 10 <= len(re.sub(r"\D", "", s)) <= 12:
@@ -218,6 +258,10 @@ def parse(text):
             skip(s, "не деталь")
             continue
 
+        if REFUSED.search(s):
+            skip(s, "позначено, що не замовляємо")
+            continue
+
         if not parts:
             y = YEAR_LINE.match(s)
             if y and not res["year"]:
@@ -238,5 +282,18 @@ def parse(text):
         if len(rows) == 1 and not rows[0]["name"] and rows[0]["price"] and last and last["price"] is None:
             last["price"], last["check"] = rows[0]["price"], ""        # назва і ціна в сусідніх рядках
             continue
+        if len(rows) == 1 and head and rows[0]["price"] is not None:
+            name = under(head, rows[0]["name"])
+            if name:
+                if waiting:
+                    parts.pop()                                # сам заголовок - не деталь
+                waiting, rows[0]["name"] = False, tidy(name)
+        if len(rows) == 1 and rows[0]["price"] is None and rows[0]["name"]:
+            head, waiting = rows[0]["name"], True
+        elif not (len(rows) == 1 and head and not waiting):
+            head = ""
+        for r in rows:
+            if SHOP.search(r["name"]) and not r["check"]:
+                r["check"] = "Перевірте, чи входить це в рахунок постачальника"
         parts.extend(rows)
     return res
