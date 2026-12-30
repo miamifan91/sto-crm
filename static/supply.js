@@ -1,6 +1,7 @@
 "use strict";
 /* Постачання: замовлення деталей у постачальника. Спільні функції - в common.js, марки й моделі - в lists.js */
 const PAGE = 20;
+const MAIN_SUPPLIER = "Ваня";                 // основний постачальник: стоїть у нових замовленнях, його можна стерти
 let mode = "", supplier = null, limit = PAGE, seq = 0;
 
 async function load() {
@@ -95,7 +96,7 @@ const CARF = ["brand", "model", "year", "plate", "vin"];
 
 function openSupply(o) {
   const isNew = !o;
-  o = o || {date_in: today(), supplier: supplier !== null ? S.suppliers.find((s) => s.key === supplier)?.name : S.suppliers.length === 1 ? S.suppliers[0].name : "", paid: 0, message: "", data: {parts: []}};
+  o = o || {date_in: today(), supplier: supplier !== null ? S.suppliers.find((s) => s.key === supplier)?.name : MAIN_SUPPLIER, paid: 0, message: "", data: {parts: []}};
   const parts = o.data.parts.map((x) => ({...x}));
   let message = o.message;
   if (!parts.length) parts.push({});
@@ -188,7 +189,7 @@ function openSupply(o) {
 
   carCombos(form);
   combo(el.supplier, (text) => {
-    const list = S.suppliers.map((s) => s.name).filter(Boolean);
+    const list = [MAIN_SUPPLIER, ...S.suppliers.map((s) => s.name).filter((x) => x && norm(x) !== norm(MAIN_SUPPLIER))];
     return {groups: [{list: (text ? match(list, text) : list).map((x) => ({label: x}))}]};
   }, () => {});
   knownCars(form, isNew, recalc);
