@@ -112,6 +112,9 @@ CREATE TABLE IF NOT EXISTS blacklist (
 """)
 for column in {"brand", "model"} - {c["name"] for c in con.execute("PRAGMA table_info(orders)")}:
     con.execute("ALTER TABLE orders ADD COLUMN %s TEXT NOT NULL DEFAULT ''" % column)
+for table in ("orders", "sales"):                # no_report=1 - прибрано зі звіту і зарплати
+    if "no_report" not in {c["name"] for c in con.execute("PRAGMA table_info(%s)" % table)}:
+        con.execute("ALTER TABLE %s ADD COLUMN no_report INTEGER NOT NULL DEFAULT 0" % table)
 # До 1.1 марка і модель були одним полем car. Воно лишається, щоб попередня версія теж працювала з цією базою.
 for row in con.execute("SELECT id, brand, model, car FROM orders").fetchall():
     if people.join_car(row["brand"], row["model"]) != row["car"]:
@@ -238,8 +241,8 @@ def move(r, status):
         return
     closed = (r["closed_at"] or now()) if status in DONE else None
     pos = con.execute("SELECT COALESCE(MAX(position),0)+1 FROM orders").fetchone()[0]
-    con.execute("UPDATE orders SET status=?, closed_at=?, position=?, updated_at=?, rev=rev+1 WHERE id=?",
-                (status, closed, pos, now(), r["id"]))
+    con.execute("UPDATE orders SET status=?, closed_at=?, position=?, updated_at=?, no_report=?, rev=rev+1 WHERE id=?",
+                (status, closed, pos, now(), r["no_report"] if closed else 0, r["id"]))
     log(r["id"], r["status"], status)
 
 
@@ -340,7 +343,7 @@ def given(r, status):
     if r["status"] == "trash":
         raise ValueError("Замовлення в кошику")
     if status != r["status"]:
-        con.execute("UPDATE sales SET status=?, given_at=?, updated_at=?, rev=rev+1 WHERE id=?",
+        con.execute("UPDATE sales SET status=?, given_at=?, updated_at=?, no_report=0, rev=rev+1 WHERE id=?",
                     (status, now() if status == "given" else None, now(), r["id"]))
 
 
@@ -568,6 +571,8 @@ def api_report(q):
     orders = [out(r) for r in rows]
     sales = [out(r) for r in con.execute("SELECT * FROM sales WHERE status='given' AND substr(given_at,1,10) BETWEEN ? AND ?"
                                          " ORDER BY given_at, id", (a, b))]
+    skipped = [o for o in orders + sales if o["no_report"]]
+    orders, sales = ([o for o in x if not o["no_report"]] for x in (orders, sales))
     masters = {}
     for o in orders:
         m = masters.setdefault(o["master"], {"name": o["master"], "count": 0, "works_sum": 0, "master_pay": 0})
@@ -575,9 +580,16 @@ def api_report(q):
         for k in ("works_sum", "master_pay"):
             m[k] = calc.r2(m[k] + o["calc"][k])
     return {"from": a, "to": b, "orders": orders, "masters": sorted(masters.values(), key=lambda m: m["name"]),
-            "sales": sales, "sales_sum": calc.r2(sum(o["calc"]["total"] for o in sales)),
+            "skipped": skipped, "sales": sales, "sales_sum": calc.r2(sum(o["calc"]["total"] for o in sales)),
             "sum": {k: round(sum(o["calc"][k] for o in orders), 2)
                     for k in ("total", "works_sum", "parts_sum", "discount", "master_pay", "earn")}}
+
+
+def api_no_report(oid, body, table="orders"):
+    """Прибрати зі звіту або повернути. Саме замовлення не змінюється, тому rev лишається."""
+    get(oid, table)
+    con.execute("UPDATE %s SET no_report=? WHERE id=?" % table, (int(body.get("skip") is True), oid))
+    return out(get(oid, table))
 
 
 def api_settings(body):
@@ -628,8 +640,9 @@ def route(method, path, q, body):
             return api_sale_update(oid, body)
         if len(p) == 2 and method == "DELETE":
             return api_delete(oid, "sales")
-        if len(p) == 3 and method == "POST" and p[2] in ("paid", "got", "restore", "given"):
+        if len(p) == 3 and method == "POST" and p[2] in ("paid", "got", "restore", "given", "report"):
             return {"paid": lambda: api_paid(oid, body, "sales"), "got": lambda: api_got(oid, body, "sales"),
+                    "report": lambda: api_no_report(oid, body, "sales"),
                     "restore": lambda: api_restore(oid, body, "sales"), "given": lambda: api_sale_given(oid, body)}[p[2]]()
     if len(p) >= 2 and p[0] == "orders" and p[1].isdigit():
         oid = int(p[1])
@@ -641,8 +654,9 @@ def route(method, path, q, body):
             return api_delete(oid)
         if len(p) == 3 and method == "GET" and p[2] == "extra":
             return api_extra(oid)
-        if len(p) == 3 and method == "POST" and p[2] in ("move", "paid", "got", "restore"):
-            return {"move": api_move, "paid": api_paid, "got": api_got, "restore": api_restore}[p[2]](oid, body)
+        if len(p) == 3 and method == "POST" and p[2] in ("move", "paid", "got", "restore", "report"):
+            return {"move": api_move, "paid": api_paid, "got": api_got, "restore": api_restore,
+                    "report": api_no_report}[p[2]](oid, body)
     raise KeyError
 
 

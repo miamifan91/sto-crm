@@ -14,7 +14,9 @@ const cars = (n) => `${n} ${plural(n, "машина", "машини", "маши�
 const LOOK = Object.fromEntries([..."авекмнорстухі"].map((c, i) => [c, "abekmhopctyxi"[i]]));
 const norm = (s) => String(s).toLowerCase().replace(/[ \-()+.]/g, "").replace(/[а-яіїєґ]/g, (c) => LOOK[c] || c);
 
-let S = null, archiveLimit = 20, seq = 0;
+const PAGE = 20;                              // карток у колонці, доки не натиснуть «Показати наступні»
+let S = null, limits = {}, seq = 0;
+const limitOf = (key) => limits[key] || PAGE;
 const dlg = $("#dlg"), body = $("#dlgBody"), cfm = $("#cfm");
 const PAY = {none: "Не оплачено", part: "Передоплата", full: "Оплачено"};
 const statusName = (k) => k === "trash" ? "Кошик" : (S.statuses.find((s) => s[0] === k) || [])[1] || "";
@@ -35,7 +37,7 @@ const attempt = async (fn) => { try { return await fn(); } catch (e) { await ask
 
 async function load() {
   const n = ++seq;
-  const r = await api("state?" + new URLSearchParams({q: $("#q").value, limit: archiveLimit}));
+  const r = await api("state?" + new URLSearchParams({q: $("#q").value, limit: limitOf("archive")}));
   if (n !== seq || drag?.active) return;
   // CRM оновили з іншого вікна: підхопити нову сторінку, якщо нічого не заповнюють
   if (S && S.version !== r.version && !dlg.open && !cfm.open) return location.reload();
@@ -79,17 +81,21 @@ function render() {
   board.innerHTML = S.statuses.map(([key, label]) => {
     const all = key === "archive" ? S.archive : S.orders.filter((o) => o.status === key);
     const list = key === "archive" ? all : all.filter((o) => q.every((w) => o.search.includes(w)));
-    if (key === "closed") list.reverse();
-    const n = key === "archive" ? S.archive_count : list.length;
+    if (key === "closed") list.sort((a, b) => b.closed_at.localeCompare(a.closed_at) || b.id - a.id);
+    const n = key === "archive" ? S.archive_count : list.length, shown = list.slice(0, limitOf(key)), next = Math.min(PAGE, n - shown.length);
     let info = "";
     if (key.startsWith("post")) info = all.length ? (all.length > 1 ? `<span class="busy">На посту більше однієї машини</span>` : "") : "Пост вільний";
     if (key === "closed" && all.length) info = `<button class="fin" data-archive>Перенести все в архів</button>`;
     return `<section class="col ${key}" data-status="${key}"><div class="colhead"><div class="band"><span>${label}</span><span>${n}</span></div></div>
-      ${info ? `<div class="colsum">${info}</div>` : ""}${list.map(card).join("")}
-      ${key === "archive" && n > list.length ? `<button class="more" data-more>Показати ще</button>` : ""}</section>`;
+      ${info ? `<div class="colsum">${info}</div>` : ""}${shown.map(card).join("")}
+      ${next > 0 ? `<button class="btn more-cards" data-more="${key}">Показати наступні ${next} ${plural(next, "позицію", "позиції", "позицій")}</button>` : ""}</section>`;
   }).join("");
   board.scrollLeft = left;
 }
+/* Повернення закритого наряду в роботу стирає дату закриття, тому завжди з підтвердженням */
+const isDone = (status) => ["closed", "archive"].includes(status);
+const mayReopen = async (id, from, to) => !isDone(from) || isDone(to) || await ask({title: `Повернути наряд № ${id} в роботу?`,
+  text: `Наряд уже закрито. Якщо перенести його в «${statusName(to)}», дата закриття зітреться і він зникне зі звіту за той період. Після повторного закриття потрапить у звіт з новою датою.`, ok: "Повернути в роботу"});
 /* Машини, які ще на СТО і чекають хоч на одну запчастину */
 const missing = (o) => o.data.parts.filter((p) => !p.got);
 const waiting = () => S.orders.filter((o) => o.status !== "closed" && missing(o).length);
@@ -152,13 +158,18 @@ document.addEventListener("pointerup", (e) => {
   const col = colAt(e.clientX, e.clientY), {id, status} = drag;
   dragEnd();
   muteClick = true; setTimeout(() => (muteClick = false), 0);
-  if (col && col.dataset.status !== status) attempt(async () => { await api(`orders/${id}/move`, "POST", {status: col.dataset.status}); await load(); });
+  const to = col?.dataset.status;
+  if (to && to !== status) attempt(async () => {
+    if (!await mayReopen(id, status, to)) return;
+    await api(`orders/${id}/move`, "POST", {status: to}); await load();
+  });
 });
 document.addEventListener("pointercancel", dragEnd);
 document.addEventListener("click", (e) => { if (muteClick) { e.stopPropagation(); e.preventDefault(); } }, true);
 
 $("#board").addEventListener("click", async (e) => {
-  if (e.target.closest("[data-more]")) { archiveLimit += 20; return attempt(load); }
+  const more = e.target.closest("[data-more]")?.dataset.more;
+  if (more) { limits[more] = limitOf(more) + PAGE; return more === "archive" ? attempt(load) : render(); }
   if (e.target.closest("[data-archive]")) {
     if (await ask({title: "Перенести закриті в архів?", text: "Звіт і зарплата за період не зміняться: вони рахуються за датою закриття.", ok: "Перенести"}))
       attempt(async () => { await api("archive_closed", "POST"); await load(); });
@@ -336,6 +347,7 @@ function openOrder(o, back, showExtra) {
     if (saving) return;
     saving = true;
     try {
+      if (!isNew && !await mayReopen(o.id, o.status, el.status.value)) { saving = false; return; }
       const r = isNew ? await api("orders", "POST", collect()) : await api("orders/" + o.id, "PUT", collect());
       await finish();
       if (print) printOrder(r);
@@ -415,6 +427,10 @@ function printReport(r) {
 const reportTotals = (r) => [["Роботи", r.sum.works_sum], ["Знижки", r.sum.discount], ["Зарплата майстрів", r.sum.master_pay], ["Запчастини в ремонтах", r.sum.parts_sum], ["Запчастини без ремонту", r.sales_sum], ["Разом від клієнтів", r.sum.total + r.sales_sum]].filter(([l, v]) => v || !["Знижки", "Запчастини без ремонту"].includes(l));
 
 /* ---------- звіт, борги, кошик, налаштування ---------- */
+const skipCell = (o) => `<td class="rx"><button type="button" class="rm" data-skip="${pathOf(o)}" aria-label="Прибрати № ${numOf(o)} з розрахунку" title="Прибрати з розрахунку">×</button></td>`;
+const skippedList = (r) => r.skipped.length ? `<details class="skipped" id="skipped"><summary>Виключено з розрахунку: ${r.skipped.length}</summary>
+  <div class="sub">Ці позиції не входять у суми і зарплату. Самі замовлення не змінилися.</div>
+  ${r.skipped.map((o) => line(o, `<b>${money(o.calc.total)}</b><button class="btn" data-unskip="${pathOf(o)}">Повернути</button>`, [o.kind === "sale" ? "Видано " + dm(o.given_at) : "Закрито " + dm(o.closed_at), o.master && "майстер " + o.master, o.calc.master_pay && "зарплата " + money(o.calc.master_pay)].filter(Boolean).join(", "))).join("")}</details>` : "";
 function openReport() {
   const n = new Date(), mon = new Date(n.getFullYear(), n.getMonth(), n.getDate() - (n.getDay() + 6) % 7);
   const ranges = {week: [mon, n], prev: [new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() - 7), new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() - 1)], month: [new Date(n.getFullYear(), n.getMonth(), 1), n]};
@@ -429,23 +445,30 @@ function openReport() {
       const r = await api("report?" + new URLSearchParams({from: $("#from").value, to: $("#to").value})), s = r.sum;
       if (n !== runSeq || !$("#rep")) return;
       shown = r; $("#prnRep").disabled = !r.orders.length && !r.sales.length;
-      $("#rep").innerHTML = !r.orders.length && !r.sales.length ? `<div class="sub">За цей період закритих замовлень немає.</div>` : `<div class="dlg" style="padding:0">
+      const open = $("#skipped")?.open;
+      $("#rep").innerHTML = !r.orders.length && !r.sales.length ? `<div class="sub">${r.skipped.length ? "Усі позиції за цей період виключено з розрахунку." : "За цей період закритих замовлень немає."}</div>${skippedList(r)}` : `<div class="dlg" style="padding:0">
         <div class="stats"><div class="st acc"><span>Заробіток СТО з робіт</span><b>${money(s.earn)}</b></div>${reportTotals(r).map(([l, v]) => `<div class="st"><span>${l}</span><b>${money(v)}</b></div>`).join("")}</div>
         <div class="tbl"><table><thead><tr><th>Майстер</th><th class="r">Машин</th><th class="r">Робіт на суму</th><th class="r">До виплати</th></tr></thead><tbody>
         ${r.masters.map((m) => `<tr><td>${esc(m.name) || "Не призначено"}</td><td class="r">${m.count}</td><td class="r">${money(m.works_sum)}</td><td class="r"><b>${money(m.master_pay)}</b></td></tr>`).join("")}</tbody></table></div>
-        <div class="tbl"><table><thead><tr><th>№</th><th>Закрито</th><th>Авто</th><th>Майстер</th><th class="r">Роботи</th><th class="r">Запчастини</th><th class="r">Знижка</th><th class="r">Разом</th><th class="r">Майстру</th><th class="r">СТО з робіт</th></tr></thead><tbody>
-        ${r.orders.map((o) => `<tr><td>${o.id}</td><td>${dm(o.closed_at)}</td><td>${esc(o.car)} ${esc(o.plate)}</td><td>${esc(o.master)}</td>${["works_sum", "parts_sum", "discount", "total", "master_pay", "earn"].map((k) => `<td class="r">${money(o.calc[k])}</td>`).join("")}</tr>`).join("")}</tbody></table></div>
-        ${r.sales.length ? `<div class="tbl"><table><thead><tr><th>№</th><th>Видано</th><th>Запчастини без ремонту</th><th>Авто</th><th class="r">Сума</th></tr></thead><tbody>${r.sales.map((o) => `<tr><td>З-${o.id}</td><td>${dm(o.given_at)}</td><td>${esc(o.client || o.phone)}</td><td>${esc(o.car)}</td><td class="r">${money(o.calc.total)}</td></tr>`).join("")}</tbody></table></div>` : ""}</div>`;
+        <div class="tbl"><table><thead><tr><th>№</th><th>Закрито</th><th>Авто</th><th>Майстер</th><th class="r">Роботи</th><th class="r">Запчастини</th><th class="r">Знижка</th><th class="r">Разом</th><th class="r">Майстру</th><th class="r">СТО з робіт</th><th></th></tr></thead><tbody>
+        ${r.orders.map((o) => `<tr><td>${o.id}</td><td>${dm(o.closed_at)}</td><td>${esc(o.car)} ${esc(o.plate)}</td><td>${esc(o.master)}</td>${["works_sum", "parts_sum", "discount", "total", "master_pay", "earn"].map((k) => `<td class="r">${money(o.calc[k])}</td>`).join("")}${skipCell(o)}</tr>`).join("")}</tbody></table></div>
+        ${r.sales.length ? `<div class="tbl"><table><thead><tr><th>№</th><th>Видано</th><th>Запчастини без ремонту</th><th>Авто</th><th class="r">Сума</th><th></th></tr></thead><tbody>${r.sales.map((o) => `<tr><td>З-${o.id}</td><td>${dm(o.given_at)}</td><td>${esc(o.client || o.phone)}</td><td>${esc(o.car)}</td><td class="r">${money(o.calc.total)}</td>${skipCell(o)}</tr>`).join("")}</tbody></table></div>` : ""}${skippedList(r)}</div>`;
+      if (open && $("#skipped")) $("#skipped").open = true;
     } catch (e) { if (n === runSeq && $("#rep")) $("#rep").innerHTML = `<div class="err">${esc(e.message)}</div>`; }
   };
   const set = (k) => { $("#from").value = iso(ranges[k][0]); $("#to").value = iso(ranges[k][1]); run(); };
   $$("[data-r]", body).forEach((b) => (b.onclick = () => set(b.dataset.r)));
   $("#from").onchange = $("#to").onchange = run;
   $("#prnRep").onclick = () => shown && printReport(shown);
+  $("#rep").onclick = (e) => {
+    const {skip, unskip} = e.target.closest("[data-skip],[data-unskip]")?.dataset || {};
+    if (skip || unskip) attempt(async () => { await api(`${skip || unskip}/report`, "POST", {skip: !!skip}); await run(); });
+  };
   set("week");
 }
 const pathOf = (o) => `${o.kind === "sale" ? "sales" : "orders"}/${o.id}`;
-const line = (o, right, note = "") => `<div class="line"><div><b>№ ${o.kind === "sale" ? "З-" : ""}${o.id} ${esc(o.car)} ${esc(o.plate)}</b><div class="sub">${esc([o.client, o.phone].filter(Boolean).join(", "))}</div>${note ? `<div class="sub">${esc(note)}</div>` : ""}</div><div class="dsum">${right}</div></div>`;
+const numOf = (o) => (o.kind === "sale" ? "З-" : "") + o.id;
+const line = (o, right, note = "") => `<div class="line"><div><b>№ ${numOf(o)} ${esc(o.car)} ${esc(o.plate)}</b><div class="sub">${esc([o.client, o.phone].filter(Boolean).join(", "))}</div>${note ? `<div class="sub">${esc(note)}</div>` : ""}</div><div class="dsum">${right}</div></div>`;
 async function openDebts() {
   const r = await attempt(() => api("debts"));
   if (!r) return;
@@ -571,7 +594,7 @@ function openBug() {
 }
 
 let qTimer = null;
-$("#q").addEventListener("input", () => { archiveLimit = 20; if (S) render(); clearTimeout(qTimer); qTimer = setTimeout(() => attempt(load), 200); });
+$("#q").addEventListener("input", () => { limits = {}; if (S) render(); clearTimeout(qTimer); qTimer = setTimeout(() => attempt(load), 200); });
 $("#btnNew").onclick = () => S && openOrder(null);
 $("#btnReport").onclick = openReport;
 $("#btnDebts").onclick = openDebts;

@@ -390,3 +390,6 @@ button.vis:focus-visible{outline:2px solid var(--accent2);outline-offset:-2px}
 .prow .pp{min-width:84px;text-align:right;white-space:nowrap}
 .bigsum{font-size:20px;line-height:42px;color:var(--text)}
 @media (max-width:700px){.lrow{grid-template-columns:minmax(0,1fr) auto}.lrow>:nth-child(2):not(.when){grid-column:1/-1;grid-row:2}}
+.more-cards{width:100%;height:auto;min-height:38px;padding:8px 10px;font-size:13px}
+td.rx{padding:0 4px;width:36px;text-align:right}
+.skipped[open] summary{margin-bottom:8px}.skipped .line{margin-top:8px}
