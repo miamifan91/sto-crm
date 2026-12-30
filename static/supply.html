@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Постачання - CRM СТО</title>
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="app">
+<header class="hello">
+  <div>
+    <h1>Постачання</h1>
+    <div class="sub">Замовлення деталей у постачальника, повернення і розрахунки</div>
+  </div>
+  <label class="search">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
+    <input id="q" type="search" placeholder="Машина, VIN, держномер, деталь або постачальник" aria-label="Пошук замовлень">
+  </label>
+  <nav class="actions">
+    <a class="btn" href="/">← До CRM</a>
+    <div class="seg" id="mode"><button data-m="" class="on">Усі</button><button data-m="open">Не розраховані</button><button data-m="trash">Кошик</button></div>
+    <button class="btn primary" id="btnNew">+ Нове замовлення</button>
+  </nav>
+</header>
+<div class="banner" id="demo" hidden>Демо-режим: усі клієнти та машини вигадані.</div>
+<div class="banner bad" id="offline" hidden>Немає зв'язку з CRM. Перевірте, чи запущена програма.</div>
+<section class="supp" id="supp" aria-label="Розрахунки з постачальниками"></section>
+<main class="sgrid" id="list"></main>
+</div>
+<dialog id="dlg"><div id="dlgBody"></div></dialog>
+<dialog id="cfm" class="cfm"></dialog>
+<div id="print"></div>
+<script src="common.js"></script>
+<script src="lists.js"></script>
+<script src="supply.js"></script>
+</body>
+</html>

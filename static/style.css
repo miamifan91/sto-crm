@@ -393,3 +393,33 @@ button.vis:focus-visible{outline:2px solid var(--accent2);outline-offset:-2px}
 .more-cards{width:100%;height:auto;min-height:38px;padding:8px 10px;font-size:13px}
 td.rx{padding:0 4px;width:36px;text-align:right}
 .skipped[open] summary{margin-bottom:8px}.skipped .line{margin-top:8px}
+
+/* ===== постачання ===== */
+a.btn{display:inline-flex;align-items:center;color:inherit;text-decoration:none}
+.supp{display:flex;flex-wrap:wrap;gap:12px;padding:0 28px 18px}
+.supp .st{min-width:210px;text-align:left}.supp .st.on{border-color:var(--accent)}
+.supp .st.all{cursor:pointer}
+.st-b{display:flex;flex-direction:column;gap:4px;padding:0;border:0;background:none;text-align:left;cursor:pointer}
+.st-b:disabled{cursor:default}
+.st-b:focus-visible,.st.all:focus-visible,.seg button:focus-visible,.lnkb:focus-visible{outline:2px solid var(--accent2);outline-offset:2px}
+.actions .seg button{padding:0 14px;white-space:nowrap}
+.sgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:12px;padding:0 28px 28px;align-items:start}
+.sgrid .more-cards,.sgrid>.sub{grid-column:1/-1}
+.sgrid .card:not([role=button]){cursor:default}
+.card li.gone{color:var(--muted);text-decoration:line-through}
+.backtag{display:inline-block;margin-left:6px;padding:0 7px;border-radius:5px;background:rgba(242,155,107,.16);color:#FFB990;font-size:11px;font-weight:600}
+.paste textarea{display:block;width:100%;height:130px;margin:10px 0;padding:10px 12px;background:var(--card);border:1px solid var(--line);border-radius:10px;outline:none;resize:vertical}
+.paste textarea:focus{border-color:var(--accent)}
+.found{padding:12px 14px;border-radius:12px;background:var(--col);border:1px solid var(--line2);font-size:13px;overflow-wrap:anywhere}
+.found .bad,.rnote.warn td{color:var(--c-ready)}.found .ok{color:var(--c-closed)}
+#found:empty{display:none}
+.lines.sup .name{width:34%}
+.lines tr.back .name input{text-decoration:line-through;color:var(--muted)}
+.lines tr.chk input:not([type=checkbox]){border-color:var(--c-ready)}
+.lines .s s{color:var(--muted);font-weight:400;margin-right:4px}
+.rnote td{padding:0 5px 8px;font-size:12.5px;color:#FFB990}
+.lines .rnote input{width:64px;min-width:0;height:30px;margin:0 4px}
+.lnkb{border:0;background:none;padding:0 0 0 10px;color:var(--accent2);text-decoration:underline;cursor:pointer;font-size:12.5px}
+.fin.bk{margin:0;white-space:nowrap}.fin.bk:hover:not(:disabled){border-color:var(--c-pause);color:var(--c-pause)}.fin.bk:disabled{opacity:.35;cursor:default}
+.orig{margin:8px 0 0;white-space:pre-wrap;font:inherit;font-size:13px;color:var(--muted)}
+@media (max-width:700px){.supp,.sgrid{padding-left:14px;padding-right:14px}.lines.sup{min-width:760px}}

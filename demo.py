@@ -54,6 +54,17 @@ def seed(s):
     ]:
         s.api_sale_create({"client": client, "phone": phone, "brand": brand, "model": model, "vin": vin, "date_in": d(came),
                            "status": status, "pay": pay, "prepaid": pre, "data": {"parts": parts}})
+    for supplier, brand, model, year, plate, vin, came, parts, paid in [
+        ("Автодеталі Приклад", "Volkswagen", "Jetta", "2012", "", "DEM00000000000014", -1,
+         [("Телевізор", 1, 5500, 0), ("Бампер", 1, 7500, 0), ("Радіатор кондиціонера", 1, 4700, 1), ("Захист арок", 2, 3500, 1)], 0),
+        ("Автодеталі Приклад", "Ford", "Focus III", "2014", "АА0005ХХ", "DEM00000000000005", -5,
+         [("Маточина з підшипником", 1, 1900, 0), ("Диск гальмівний", 2, 1200, 2)], 4300),
+        ("Розборка Демо", "BMW", "320d F30", "2016", "АА0006ХХ", "DEM00000000000006", -6,
+         [("Прокладка клапанної кришки", 1, 1300, 0)], 1300),
+    ]:
+        s.api_supply_create({"supplier": supplier, "brand": brand, "model": model, "year": year, "plate": plate, "vin": vin,
+                             "date_in": d(came), "paid": paid, "data": {"parts": [
+                                 {"name": n, "qty": q, "price": c, "back": b, "got": 1} for n, q, c, b in parts]}})
     s.api_black_save({"name": "Вигаданий Боржник", "phone": "073 000 00 13", "vin": "DEM00000000000013",
                       "reason": "Забрав машину і не розрахувався"})
     s.con.commit()

@@ -1,5 +1,5 @@
 "use strict";
-/* Марки й моделі, клієнти, машини, чорний список, запчастини. Спільні функції ($, api, show…) - в app.js */
+/* Марки й моделі, клієнти, машини, чорний список, запчастини. Спільні функції ($, api, show…) - в common.js */
 
 /* ---------- випадний список марок і моделей ---------- */
 let CARS = {top: [], brands: []};
@@ -123,7 +123,7 @@ function knownCars(form, on, after) {
         const b = ev.target.closest("[data-c]");
         if (!b) return;
         const c = r.cars[b.dataset.c];
-        for (const k of ["brand", "model", "year", "plate", "vin", "client", "phone"]) form.elements[k].value = c[k];
+        for (const k of ["brand", "model", "year", "plate", "vin", "client", "phone"]) if (form.elements[k]) form.elements[k].value = c[k];
         drop(); after(c);
       };
       t.closest(".f").append(box);

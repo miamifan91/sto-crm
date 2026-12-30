@@ -18,6 +18,7 @@ from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # вбудований Python сам цього не робить
 import calc  # noqa: E402
+import parse  # noqa: E402
 import people  # noqa: E402
 import shortcuts  # noqa: E402
 import updater  # noqa: E402
@@ -47,6 +48,7 @@ KEYS = [k for k, _ in STATUSES]
 DONE = ("closed", "archive")
 TEXT = ("brand", "model", "year", "plate", "vin", "mileage", "client", "phone", "master",
         "date_in", "promised", "complaint", "notes")
+SUPPLY_TEXT = ("brand", "model", "year", "plate", "vin", "supplier", "date_in", "notes", "message")
 SALE_TEXT = ("brand", "model", "year", "plate", "vin", "client", "phone", "date_in", "notes")
 PAY = ("none", "part", "full")
 SETTINGS = {"name": "СТО", "address": "", "phone": "",
@@ -102,6 +104,16 @@ CREATE TABLE IF NOT EXISTS cards (
   client TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '',
   brand TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', car TEXT NOT NULL DEFAULT '',
   year TEXT NOT NULL DEFAULT '', plate TEXT NOT NULL DEFAULT '', vin TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+-- замовлення деталей у постачальника. status: open, trash; paid - скільки йому вже заплатили; message - вставлений текст
+CREATE TABLE IF NOT EXISTS supplies (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  status TEXT NOT NULL, deleted_from TEXT, rev INTEGER NOT NULL DEFAULT 1,
+  brand TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', car TEXT NOT NULL DEFAULT '',
+  year TEXT NOT NULL DEFAULT '', plate TEXT NOT NULL DEFAULT '', vin TEXT NOT NULL DEFAULT '',
+  supplier TEXT NOT NULL DEFAULT '', date_in TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '',
+  message TEXT NOT NULL DEFAULT '', data TEXT NOT NULL, paid REAL NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS blacklist (
@@ -182,8 +194,7 @@ def api_state(q):
             "debt": calc.r2(sum(o["debt"] for o in debts["orders"] + debts["sales"])),
             "sales_wait": sum(1 for o in sales for p in o["data"]["parts"] if not p["got"]),
             "blacklist": [dict(b) for b in con.execute("SELECT * FROM blacklist ORDER BY id DESC")],
-            "own_cars": [list(c) for c in con.execute(
-                "SELECT brand, model FROM orders UNION SELECT brand, model FROM sales UNION SELECT brand, model FROM cards")]}
+            "own_cars": own_cars()}
 
 
 def day(v, name):
@@ -389,6 +400,124 @@ def api_parts(q):
         if all(norm(w) in h for w in text.split()):
             groups.setdefault(people.client_key(o) or (o["kind"], o["id"]), []).append(o)
     return {"count": len(groups), "groups": list(groups.values())[:limit]}
+
+
+# ---------- постачання: рахунки з постачальником, із нарядами не пов'язані ----------
+
+def own_cars():
+    return [list(c) for c in con.execute("SELECT brand, model FROM orders UNION SELECT brand, model FROM sales"
+                                         " UNION SELECT brand, model FROM cards UNION SELECT brand, model FROM supplies")]
+
+
+def out_supply(r):
+    o = dict(r, data=json.loads(r["data"]))
+    o["calc"] = calc.calc_supply(o["data"], o["paid"])
+    return o
+
+
+def clean_supply(body):
+    f = clean_car(body, SUPPLY_TEXT)
+    f["supplier"] = " ".join(f["supplier"].split())
+    f["date_in"] = day(f["date_in"], "замовлення") or now()[:10]
+    data = calc.clean_supply(body.get("data") or {}, now()[:10])
+    if not data["parts"]:
+        raise ValueError("Додайте хоча б одну деталь")
+    if not (f["car"] or f["plate"] or f["vin"]):
+        raise ValueError("Вкажіть машину: марку, модель, держномер або VIN")
+    f["data"] = json.dumps(data, ensure_ascii=False)
+    f["paid"] = calc.r2(calc.num(body.get("paid"), "сплачено") or 0)
+    return f
+
+
+def api_supplies(q):
+    """Замовлення і борги за постачальниками. Борг рахуємо за всіма, а не лише за знайденими."""
+    text, limit = q.get("q", ""), max(1, int(q.get("limit", 20)))
+    trash = bool(q.get("trash"))
+    rows = [out_supply(r) for r in con.execute("SELECT * FROM supplies ORDER BY date_in DESC, id DESC")]
+    alive_rows = [o for o in rows if o["status"] != "trash"]
+    names = {}
+    for o in alive_rows:
+        s = names.setdefault(norm(o["supplier"]), {"key": norm(o["supplier"]), "name": o["supplier"], "count": 0, "open": 0, "balance": 0})
+        s["count"] += 1
+        s["open"] += bool(o["calc"]["balance"])
+        s["balance"] = round(s["balance"] + o["calc"]["balance"], 2)
+    res = []
+    for o in rows if trash else alive_rows:
+        if trash and o["status"] != "trash" or q.get("open") and not o["calc"]["balance"]:
+            continue
+        if "supplier" in q and norm(o["supplier"]) != q["supplier"]:
+            continue
+        h = "|".join(norm(x) for x in [o["id"], o["car"], o["plate"], o["vin"], o["supplier"]]
+                     + [p["name"] + "|" + p["art"] for p in o["data"]["parts"]])
+        if all(norm(w) in h for w in text.split()):
+            res.append(o)
+    return {"version": updater.VERSION, "settings": settings(), "demo": DEMO, "own_cars": own_cars(), "blacklist": [],
+            "count": len(res), "list": res[:limit], "balance": round(sum(s["balance"] for s in names.values()), 2),
+            "suppliers": sorted(names.values(), key=lambda s: (not s["name"], s["name"].lower()))}
+
+
+def api_supply_create(body):
+    f = clean_supply(body)
+    f.update(status="open", created_at=now(), updated_at=now())
+    oid = con.execute("INSERT INTO supplies (%s) VALUES (%s)" % (",".join(f), ",".join("?" * len(f))), list(f.values())).lastrowid
+    return out_supply(get(oid, "supplies"))
+
+
+def api_supply_update(oid, body):
+    r = get(oid, "supplies")
+    if r["status"] == "trash":
+        raise ValueError("Замовлення в кошику")
+    if body.get("rev") != r["rev"]:
+        raise Conflict("Це замовлення щойно змінили в іншому вікні. Закрийте його і відкрийте знову.")
+    f = clean_supply(body)
+    f["updated_at"] = now()
+    con.execute("UPDATE supplies SET %s, rev=rev+1 WHERE id=?" % ",".join(k + "=?" for k in f), list(f.values()) + [oid])
+    return out_supply(get(oid, "supplies"))
+
+
+def settle(r):
+    due = out_supply(r)["calc"]["due"]
+    con.execute("UPDATE supplies SET paid=?, updated_at=?, rev=rev+1 WHERE id=?", (due, now(), r["id"]))
+
+
+def api_supply_paid(oid, body):
+    """Розрахувалися за замовлення: доплатили або забрали гроші за повернене."""
+    r = get(oid, "supplies")
+    if r["status"] == "trash" or body.get("rev") != r["rev"]:
+        raise Conflict("Це замовлення щойно змінили в іншому вікні. Перевірте суму ще раз.")
+    settle(r)
+    return out_supply(get(oid, "supplies"))
+
+
+def api_supply_settle(body):
+    """Розрахувалися з постачальником за все. balance - сума, яку бачили на екрані."""
+    rows = [r for r in con.execute("SELECT * FROM supplies WHERE status!='trash'").fetchall()
+            if norm(r["supplier"]) == body.get("supplier")]
+    if round(sum(out_supply(r)["calc"]["balance"] for r in rows), 2) != body.get("balance"):
+        raise Conflict("Сума щойно змінилася. Перевірте її і повторіть.")
+    for r in rows:
+        if out_supply(r)["calc"]["balance"]:
+            settle(r)
+    return {"ok": True}
+
+
+def api_supply_restore(oid):
+    if get(oid, "supplies")["status"] == "trash":
+        con.execute("UPDATE supplies SET status=deleted_from, deleted_from=NULL, updated_at=?, rev=rev+1 WHERE id=?", (now(), oid))
+    return out_supply(get(oid, "supplies"))
+
+
+def api_supply_parse(body):
+    """Розібрати повідомлення. Порожні поля машини доповнюються з бази CRM за VIN або держномером."""
+    res = parse.parse(str(body.get("text") or "")[:20000])
+    vin, plate = norm(res["vin"] or body.get("vin") or ""), norm(res["plate"] or body.get("plate") or "")
+    res["known"] = {}
+    for g in people.by_car(alive(sources())) if vin or plate else []:
+        if any(vin and norm(r["vin"]) == vin or plate and norm(r["plate"]) == plate and not (vin and norm(r["vin"])) for r in g):
+            c = people.about_car(g)
+            res["known"] = {k: c[k] for k in ("brand", "model", "year", "plate", "vin")}
+            break
+    return res
 
 
 # ---------- клієнти, машини, чорний список ----------
@@ -621,6 +750,10 @@ def route(method, path, q, body):
               ("GET", "cars"): lambda: api_cars(q), ("GET", "report"): lambda: api_report(q),
               ("POST", "orders"): lambda: api_create(body), ("PUT", "settings"): lambda: api_settings(body),
               ("POST", "archive_closed"): lambda: api_archive_closed(body),
+              ("GET", "supplies"): lambda: api_supplies(q), ("POST", "supplies"): lambda: api_supply_create(body),
+              ("POST", "supply_parse"): lambda: api_supply_parse(body), ("POST", "supply_settle"): lambda: api_supply_settle(body),
+              ("POST", "supply_calc"): lambda: calc.calc_supply(calc.clean_supply(body, now()[:10]),
+                                                                calc.r2(calc.num(body.get("paid"), "сплачено") or 0)),
               ("POST", "sales"): lambda: api_sale_create(body), ("GET", "parts"): lambda: api_parts(q),
               ("GET", "clients"): lambda: listing("client", q), ("GET", "vehicles"): lambda: listing("car", q),
               ("GET", "client"): lambda: api_group("client", q), ("GET", "vehicle"): lambda: api_group("car", q),
@@ -634,6 +767,16 @@ def route(method, path, q, body):
             return fn()
     if len(p) == 2 and p[0] == "blacklist" and p[1].isdigit() and method == "DELETE":
         return api_black_delete(int(p[1]))
+    if len(p) >= 2 and p[0] == "supplies" and p[1].isdigit():
+        oid = int(p[1])
+        if len(p) == 2 and method == "PUT":
+            return api_supply_update(oid, body)
+        if len(p) == 2 and method == "DELETE":
+            return api_delete(oid, "supplies")
+        if len(p) == 3 and method == "POST" and p[2] == "paid":
+            return api_supply_paid(oid, body)
+        if len(p) == 3 and method == "POST" and p[2] == "restore":
+            return api_supply_restore(oid)
     if len(p) >= 2 and p[0] == "sales" and p[1].isdigit():
         oid = int(p[1])
         if len(p) == 2 and method == "PUT":
@@ -663,6 +806,8 @@ def route(method, path, q, body):
 # ---------- HTTP ----------
 
 FILES = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "application/javascript"),
+         "/common.js": ("common.js", "application/javascript"), "/supply": ("supply.html", "text/html"),
+         "/supply.js": ("supply.js", "application/javascript"),
          "/lists.js": ("lists.js", "application/javascript"), "/cars.json": ("cars.json", "application/json"),
          "/style.css": ("style.css", "text/css"), "/favicon.svg": ("favicon.svg", "image/svg+xml")}
 

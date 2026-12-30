@@ -1,39 +1,8 @@
 "use strict";
-const $ = (s, el = document) => el.querySelector(s);
-const $$ = (s, el = document) => [...el.querySelectorAll(s)];
-const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
-const money = (v) => (v || 0).toLocaleString("uk-UA", {maximumFractionDigits: 2}) + " ₴";
-const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-const today = () => iso(new Date());
-const dm = (s) => s ? `${s.slice(8, 10)}.${s.slice(5, 7)}` : "";
-const dmy = (s) => s ? `${dm(s)}.${s.slice(0, 4)}` : "";
-const val = (v) => v == null ? "" : String(v).replace(".", ",");
-const plural = (n, a, b, c) => n % 10 === 1 && n % 100 !== 11 ? a : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? b : c;
-const cars = (n) => `${n} ${plural(n, "машина", "машини", "машин")}`;
-// та сама нормалізація, що norm() у server.py: «АА1234ВВ» знаходиться кирилицею і латиницею
-const LOOK = Object.fromEntries([..."авекмнорстухі"].map((c, i) => [c, "abekmhopctyxi"[i]]));
-const norm = (s) => String(s).toLowerCase().replace(/[ \-()+.]/g, "").replace(/[а-яіїєґ]/g, (c) => LOOK[c] || c);
-
 const PAGE = 20;                              // карток у колонці, доки не натиснуть «Показати наступні»
-let S = null, limits = {}, seq = 0;
+let limits = {}, seq = 0;
 const limitOf = (key) => limits[key] || PAGE;
-const dlg = $("#dlg"), body = $("#dlgBody"), cfm = $("#cfm");
-const PAY = {none: "Не оплачено", part: "Передоплата", full: "Оплачено"};
 const statusName = (k) => k === "trash" ? "Кошик" : (S.statuses.find((s) => s[0] === k) || [])[1] || "";
-
-async function api(path, method = "GET", data) {
-  let r;
-  try {
-    r = await fetch("/api/" + path, {method, headers: method === "GET" ? {} : {"Content-Type": "application/json"},
-      body: method === "GET" ? undefined : JSON.stringify(data || {})});
-  } catch (e) { $("#offline").hidden = false; throw new Error("Немає зв'язку з CRM. Дані не збережено."); }
-  $("#offline").hidden = true;
-  const j = await r.json();
-  if (r.status >= 500) noteError(`${method} ${path.split("?")[0]}: ${j.error}`);
-  if (!r.ok) throw new Error(j.error || "Помилка");
-  return j;
-}
-const attempt = async (fn) => { try { return await fn(); } catch (e) { await ask({title: "Не вдалося", text: e.message, ok: "Зрозуміло", only: true}); } };
 
 async function load() {
   const n = ++seq;
@@ -182,42 +151,7 @@ $("#board").addEventListener("click", async (e) => {
 });
 $("#board").addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.matches(".card")) openOrder(byId(e.target.dataset.id)); });
 
-/* ---------- вікна ---------- */
-let guard = null;
-function show(html, wide) {
-  guard = null;
-  body.innerHTML = html;
-  dlg.classList.toggle("wide", !!wide);
-  if (!dlg.open) dlg.showModal();
-  dlg.scrollTop = 0;
-}
-const mayLeave = async () => !guard?.() || await ask({title: "Закрити без збереження?", text: "Незбережені зміни буде втрачено.", ok: "Закрити", cancel: "Повернутися", danger: true});
-async function closeDlg() { if (await mayLeave()) dlg.close(); }
-let downOut = false;
-dlg.addEventListener("pointerdown", (e) => { downOut = e.target === dlg; });
-dlg.addEventListener("click", async (e) => {
-  if (e.target.closest("[data-back]")) { const b = goBack; if (await mayLeave()) b?.(); return; }
-  if ((e.target === dlg && downOut) || e.target.closest("[data-close]")) closeDlg();
-});
-dlg.addEventListener("cancel", (e) => { e.preventDefault(); closeDlg(); });
-
-function ask({title, text, ok, cancel = "Скасувати", danger, only}) {
-  return new Promise((res) => {
-    cfm.innerHTML = `<div class="dlg"><h3 class="cfm-h">${esc(title)}</h3><div class="sub">${esc(text)}</div><div class="foot"><span></span><div>
-      ${only ? "" : `<button class="btn" data-a="0">${esc(cancel)}</button>`}<button class="btn ${danger ? "danger" : "primary"}" data-a="1">${esc(ok)}</button></div></div></div>`;
-    const done = (v) => { cfm.close(); res(v); };
-    cfm.onclick = (e) => { const b = e.target.closest("[data-a]"); if (b) done(b.dataset.a === "1"); };
-    cfm.oncancel = (e) => { e.preventDefault(); done(false); };
-    if (!cfm.open) cfm.showModal();
-  });
-}
-const fnum = (v) => +String(v ?? "").replace(/[\s\u00a0]/g, "").replace(",", ".") || 0;
-/* back - функція, що відкриє попередню сторінку: з'являється кнопка «Назад» */
-let goBack = null;
-const head = (title, sub = "", back = null) => { goBack = back; return `<div class="dhead">${back ? `<button type="button" class="x" data-back aria-label="Назад" title="Назад">←</button>` : ""}<div class="dh-t"><h2>${title}</h2><div class="sub">${sub}</div></div><button type="button" class="x" data-close aria-label="Закрити">×</button></div>`; };
-
 /* ---------- замовлення-наряд ---------- */
-const field = (k, label, v, extra = "", cls = "") => `<label class="f ${cls}">${label}<input name="${k}" value="${esc(v)}" autocomplete="off" ${extra}></label>`;
 const AUTO = {works_sum: "Роботи, ₴", parts_sum: "Запчастини, ₴", total: "До сплати клієнтом, ₴", master_pay: "Зарплата майстра, ₴"};
 
 /* Рядки робіт і запчастин: спільні для наряду і замовлення запчастин */
@@ -229,8 +163,6 @@ const lineSums = (l, list) => list.forEach((x, i) => {
   $(`[data-s="${l}${i}"]`).textContent = money((x.qty === undefined || x.qty === "" ? 1 : fnum(x.qty)) * fnum(x.price));
 });
 const partsTable = (id) => `<div class="tbl"><table class="lines p"><thead><tr><th title="Отримано">Є</th><th class="name">Назва</th><th>Артикул</th><th class="n">Кількість</th><th class="n">Вартість, ₴</th><th class="n">Сума</th><th></th></tr></thead><tbody id="${id}"></tbody></table></div>`;
-const vinHint = (v) => { const n = v.trim().length; $("#vinHint").textContent = n && n !== 17 ? `(${n} з 17 символів)` : ""; };
-
 /* back - куди повернутися після збереження, якщо наряд відкрили не з дошки; showExtra - одразу розгорнути візити */
 function openOrder(o, back, showExtra) {
   const isNew = !o;
@@ -381,12 +313,6 @@ function openOrder(o, back, showExtra) {
 }
 
 /* ---------- друк: лише те, що має бачити клієнт ---------- */
-/* Порожні заголовок і низ таблиці повторюються на кожній сторінці і замінюють поля аркуша.
-   Самі поля нульові: лише так браузер не друкує згори дату, а знизу адресу сторінки. */
-function printPage(html) {
-  $("#print").innerHTML = `<table class="sheet"><thead><tr><td></td></tr></thead><tfoot><tr><td></td></tr></tfoot><tbody><tr><td>${html}</td></tr></tbody></table>`;
-  window.print();
-}
 function printOrder(o) {
   const st = S.settings, c = o.calc, table = (title, list) => list.length ? `<h2>${title}</h2><table><thead><tr><th>№</th><th>Назва</th><th class="r">К-сть</th><th class="r">Ціна</th><th class="r">Сума</th></tr></thead><tbody>
     ${list.map((x, i) => `<tr><td>${i + 1}</td><td>${esc([x.name, x.art].filter(Boolean).join(", "))}</td><td class="r">${val(x.qty)}</td><td class="r">${money(x.price)}</td><td class="r">${money(x.qty * (x.price || 0))}</td></tr>`).join("")}</tbody></table>` : "";
@@ -567,10 +493,6 @@ function openUpdate() {
 }
 
 /* ---------- повідомити про проблему: лише текст, нікуди сам не надсилається ---------- */
-const ERRORS = [];
-const noteError = (m) => { ERRORS.push(`${new Date().toLocaleTimeString("uk-UA")} ${String(m).slice(0, 300)}`); if (ERRORS.length > 3) ERRORS.shift(); };
-window.addEventListener("error", (e) => noteError(`${e.message} (${(e.filename || "").split("/").pop()}:${e.lineno})`));
-window.addEventListener("unhandledrejection", (e) => noteError(e.reason?.message || e.reason));
 function openBug() {
   show(`<div class="dlg">${head("Повідомити про проблему", "Опишіть, що сталося або чого бракує. Потім скопіюйте текст і надішліть у месенджері.")}
     <label class="f">Що сталося<textarea id="bug" placeholder="Що робили, що очікували, що вийшло"></textarea></label>

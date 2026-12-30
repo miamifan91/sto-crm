@@ -69,3 +69,27 @@ def calculate(d):
     # заробіток СТО з робіт: знижка (і ручна зміна підсумку) зменшує його, запчастини не рахуються
     return dict(eff, auto=auto, discount=r2(max(eff["works_sum"] + eff["parts_sum"] - eff["total"], 0)),
                 earn=round(eff["total"] - eff["parts_sum"] - eff["master_pay"], 2))
+
+
+def clean_supply(data, today):
+    """Деталі від постачальника. back - скільки повернули, back_at - коли."""
+    parts = []
+    for p in data.get("parts") or []:
+        name, art = (str(p.get(k) or "").strip() for k in ("name", "art"))
+        price = num(p.get("price"), "ціна деталі")
+        if not (name or art or price):
+            continue
+        qty, back = num(p.get("qty"), "кількість"), num(p.get("back"), "повернення") or 0
+        qty = 1 if qty is None else qty
+        if back > qty:
+            raise ValueError("«%s»: повернено більше, ніж замовлено" % (name or art or "Без назви"))
+        parts.append({"name": name, "art": art, "qty": qty, "price": price, "got": bool(p.get("got")),
+                      "back": back, "back_at": str(p.get("back_at") or today)[:10] if back else ""})
+    return {"parts": parts}
+
+
+def calc_supply(d, paid):
+    """balance > 0 - СТО винне постачальнику, < 0 - постачальник винен СТО (повернули вже оплачене)."""
+    total = r2(sum(r2(p["qty"] * (p["price"] or 0)) for p in d["parts"]))
+    due = r2(sum(r2((p["qty"] - p["back"]) * (p["price"] or 0)) for p in d["parts"]))
+    return {"total": total, "back": round(total - due, 2), "due": due, "paid": paid, "balance": round(due - paid, 2)}
