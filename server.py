@@ -59,6 +59,7 @@ if sys.stdout is None:                           # запуск без вікн�
     log_path = os.path.join(DATA_DIR, "crm.log")
     big = os.path.isfile(log_path) and os.path.getsize(log_path) > 1000000
     sys.stdout = sys.stderr = open(log_path, "w" if big else "a", encoding="utf-8", buffering=1)
+os.environ.setdefault("STO_DATA", DATA_DIR)      # window.py зберігає тут вибір «вікно чи вкладка»
 lock = threading.RLock()
 con = sqlite3.connect(DB_PATH, check_same_thread=False)
 con.row_factory = sqlite3.Row
@@ -932,6 +933,10 @@ if __name__ == "__main__":
     except OSError:
         print("Порт %d зайнятий: можливо, CRM уже запущена. %s" % (PORT, url))
         sys.exit(3)
+    try:
+        shortcuts.refresh()
+    except OSError as e:
+        print("launcher:", e, flush=True)
     if DEMO:
         import demo
         with lock:

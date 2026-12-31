@@ -1,12 +1,15 @@
 """Ярлики Windows для запуску CRM без чорного вікна: на робочому столі та в автозапуску."""
+import filecmp
 import os
 import shutil
 import sys
 
 import updater
+import window
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = updater.ROOT
+LAUNCHER = ("window.py", "crm.ico", "crm.pyw")     # запускаються з основної папки, crm.pyw останній
 FOLDERS = {"desktop": 0x10, "autostart": 0x07}      # CSIDL_DESKTOPDIRECTORY, CSIDL_STARTUP
 
 
@@ -34,20 +37,34 @@ def link_path(kind, demo):
 def state(demo):
     if not supported():
         return {"supported": False}
-    return dict({k: os.path.isfile(link_path(k, demo)) for k in FOLDERS}, supported=True)
+    return dict({k: os.path.isfile(link_path(k, demo)) for k in FOLDERS}, supported=True,
+                window=window.enabled(), window_found=bool(window.find()))
+
+
+def refresh():
+    """Після оновлення нові файли лежать у versions/<номер>, а ярлик запускає ті, що в основній папці."""
+    if not ROOT or os.path.normcase(HERE) == os.path.normcase(os.path.abspath(ROOT)):
+        return
+    for name in LAUNCHER:
+        src, dst = os.path.join(HERE, name), os.path.join(ROOT, name)
+        if not os.path.isfile(dst) or not filecmp.cmp(src, dst, shallow=False):
+            shutil.copyfile(src, dst + ".tmp")
+            os.replace(dst + ".tmp", dst)
 
 
 def change(kind, on, demo):
+    if kind == "window" and supported():
+        try:
+            window.enable(on)
+        except OSError as e:
+            raise ValueError("Не вдалося зберегти: %s" % e)
+        return state(demo)
     if kind not in FOLDERS or not supported():
         raise ValueError("Ярлик тут створити не можна")
     path = link_path(kind, demo)
     try:
         if on:
-            for name in ("crm.pyw", "crm.ico"):     # після оновлення вони лежать у versions/<номер>
-                if os.path.normcase(HERE) != os.path.normcase(os.path.abspath(ROOT)):
-                    dst = os.path.join(ROOT, name)
-                    shutil.copyfile(os.path.join(HERE, name), dst + ".tmp")
-                    os.replace(dst + ".tmp", dst)
+            refresh()
             args = '"%s"' % os.path.join(ROOT, "crm.pyw")
             args += (" --demo" if demo else "") + (" --no-browser" if kind == "autostart" else "")
             write_link(path, pythonw(), args, ROOT, os.path.join(ROOT, "crm.ico"))

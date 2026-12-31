@@ -40,6 +40,7 @@ function card(o) {
 function render() {
   $("#sto").textContent = S.settings.name || "СТО";
   $("#demo").hidden = !S.demo;
+  document.title = S.demo ? "CRM СТО (демо)" : "CRM СТО";       // за цим заголовком window.py знаходить відкрите вікно
   $("#ver").textContent = "Версія " + S.version;
   $("#today").textContent = new Date().toLocaleDateString("uk-UA", {weekday: "long", day: "numeric", month: "long"});
   $("#btnDebts").textContent = S.debt ? `Борги: ${money(S.debt)}` : "Борги";
@@ -444,6 +445,7 @@ async function drawLaunch() {
   const row = (kind, text, hint) => `<label class="check"><input type="checkbox" data-kind="${kind}" ${l[kind] ? "checked" : ""}><span>${text}<span class="sub">${hint}</span></span></label>`;
   el.innerHTML = `<div class="sechead"><h3 class="sec">Запуск</h3><button type="button" class="btn" id="stop">Зупинити CRM</button></div>
     ${l?.supported ? row("desktop", "Ярлик «CRM СТО» на робочому столі", "Запускає CRM без чорного вікна")
+      + (l.window_found ? row("window", "Відкривати в окремому вікні", "Без адресного рядка і вкладок. Діє з наступного запуску ярликом") : "")
       + row("autostart", "Запускати разом із Windows", "Без вікна і без браузера. Відкрити CRM можна ярликом") : ""}
     <div class="err" id="launchErr" role="alert"></div>`;
   $$("[data-kind]", el).forEach((c) => (c.onchange = async () => {
@@ -455,7 +457,7 @@ async function drawLaunch() {
   $("#stop").onclick = async () => {
     if (!await ask({title: "Зупинити CRM?", text: "Дані збережено. Незбережені зміни в цьому вікні налаштувань пропадуть.", ok: "Зупинити"})) return;
     try { await api("stop", "POST"); } catch (e) { $("#launchErr").textContent = e.message; return; }
-    document.body.innerHTML = `<main class="stopped"><h1>CRM зупинено</h1><p>Дані збережено, цю вкладку можна закрити. Щоб працювати далі, запустіть CRM знову.</p></main>`;
+    document.body.innerHTML = `<main class="stopped"><h1>CRM зупинено</h1><p>Дані збережено, це вікно можна закрити. Щоб працювати далі, запустіть CRM знову.</p></main>`;
   };
 }
 

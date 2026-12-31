@@ -39,7 +39,9 @@ const attempt = async (fn) => { try { return await fn(); } catch (e) { await ask
 function tabLink(a, name) {
   a.addEventListener("click", (e) => {
     if (e.ctrlKey || e.shiftKey || e.metaKey) return;
-    const w = window.open("", name);
+    // в окремому вікні CRM (без вкладок) постачання теж відкривається вікном
+    const app = !matchMedia("(display-mode: browser)").matches;
+    const w = window.open("", name, app ? `popup,width=${Math.min(screen.availWidth - 80, 1500)},height=${screen.availHeight - 100}` : "");
     if (!w) return;                            // браузер заблокував вкладку: спрацює звичайне посилання
     e.preventDefault();
     let blank = true;

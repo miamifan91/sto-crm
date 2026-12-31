@@ -11,6 +11,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 def main():
     import run
+    try:                                 # сторінка відкривається окремим вікном, а не вкладкою браузера
+        import window
+        webbrowser.open = lambda url, *a, **k: window.open_page(url, run.DEMO)
+    except Exception:  # noqa
+        pass
     code = run.main()
     if code == run.PORT_BUSY:            # можливо, клацнули двічі і перша CRM ще запускається
         end = time.time() + 10
