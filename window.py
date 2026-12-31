@@ -5,7 +5,7 @@ import os
 import subprocess
 import webbrowser
 
-TITLES = {False: "CRM СТО", True: "CRM СТО (демо)"}       # ті самі, що ставить app.js
+TITLES = {"/": "CRM СТО", "/supply": "Постачання - CRM СТО"}       # ті самі, що в app.js і supply.js
 _browser = webbrowser.open
 
 
@@ -40,8 +40,14 @@ def find():
     return ""
 
 
+def title_of(page, demo):
+    return TITLES[page] + (" (демо)" if demo else "")
+
+
 def focus(title):
     """Вікно CRM уже відкрите: показати його, а не відкривати друге."""
+    if os.name != "nt":
+        return False
     import ctypes
     from ctypes import wintypes as w
     user = ctypes.WinDLL("user32")
@@ -55,14 +61,20 @@ def focus(title):
     if user.IsIconic(h):
         user.ShowWindow(h, 9)
     user.SetForegroundWindow(h)
+    user.GetForegroundWindow.restype = w.HWND
+    if user.GetForegroundWindow() != h:                    # Windows не дає фоновій програмі виводити вікно вперед,
+        user.keybd_event(0xFC, 0, 0, 0)                    # доки від неї не було вводу; ця клавіша нічого не робить
+        user.keybd_event(0xFC, 0, 2, 0)
+        user.SetForegroundWindow(h)
     return True
 
 
-def open_page(url, demo=False):
+def open_page(url, demo=False, page="/"):
+    url = url.rstrip("/") + page
     try:
         exe = find() if enabled() else ""
         if exe:
-            if not focus(TITLES[demo]):
+            if not focus(title_of(page, demo)):
                 profile = os.environ.get("STO_WINDOW_PROFILE")          # лише для перевірок
                 subprocess.Popen([exe, "--app=" + url, "--no-first-run"] + (["--user-data-dir=" + profile] if profile else []))
             return True

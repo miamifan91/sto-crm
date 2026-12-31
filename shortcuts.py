@@ -9,8 +9,8 @@ import window
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = updater.ROOT
-LAUNCHER = ("window.py", "crm.ico", "crm.pyw")     # запускаються з основної папки, crm.pyw останній
-FOLDERS = {"desktop": 0x10, "autostart": 0x07}      # CSIDL_DESKTOPDIRECTORY, CSIDL_STARTUP
+LAUNCHER = ("window.py", "crm.ico", "supply.ico", "crm.pyw")     # запускаються з основної папки, crm.pyw останній
+FOLDERS = {"desktop": 0x10, "supply": 0x10, "autostart": 0x07}      # CSIDL_DESKTOPDIRECTORY, CSIDL_STARTUP
 
 
 def pythonw():
@@ -31,7 +31,8 @@ def link_path(kind, demo):
         if ctypes.windll.shell32.SHGetFolderPathW(None, FOLDERS[kind], None, 0, buf):
             raise ValueError("Не знайдено папку Windows для ярлика")
         folder = buf.value
-    return os.path.join(folder, "CRM СТО (демо).lnk" if demo else "CRM СТО.lnk")
+    name = "Постачання СТО" if kind == "supply" else "CRM СТО"
+    return os.path.join(folder, name + (" (демо).lnk" if demo else ".lnk"))
 
 
 def state(demo):
@@ -66,8 +67,8 @@ def change(kind, on, demo):
         if on:
             refresh()
             args = '"%s"' % os.path.join(ROOT, "crm.pyw")
-            args += (" --demo" if demo else "") + (" --no-browser" if kind == "autostart" else "")
-            write_link(path, pythonw(), args, ROOT, os.path.join(ROOT, "crm.ico"))
+            args += (" --demo" if demo else "") + {"autostart": " --no-browser", "supply": " --supply"}.get(kind, "")
+            write_link(path, pythonw(), args, ROOT, os.path.join(ROOT, "supply.ico" if kind == "supply" else "crm.ico"))
         elif os.path.isfile(path):
             os.remove(path)
     except OSError as e:

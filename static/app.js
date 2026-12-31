@@ -445,6 +445,7 @@ async function drawLaunch() {
   const row = (kind, text, hint) => `<label class="check"><input type="checkbox" data-kind="${kind}" ${l[kind] ? "checked" : ""}><span>${text}<span class="sub">${hint}</span></span></label>`;
   el.innerHTML = `<div class="sechead"><h3 class="sec">Запуск</h3><button type="button" class="btn" id="stop">Зупинити CRM</button></div>
     ${l?.supported ? row("desktop", "Ярлик «CRM СТО» на робочому столі", "Запускає CRM без чорного вікна")
+      + row("supply", "Ярлик «Постачання СТО» на робочому столі", "Відкриває одразу постачання, а якщо CRM не запущена, запускає її")
       + (l.window_found ? row("window", "Відкривати в окремому вікні", "Без адресного рядка і вкладок. Діє з наступного запуску ярликом") : "")
       + row("autostart", "Запускати разом із Windows", "Без вікна і без браузера. Відкрити CRM можна ярликом") : ""}
     <div class="err" id="launchErr" role="alert"></div>`;

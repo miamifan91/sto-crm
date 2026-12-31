@@ -37,11 +37,17 @@ const attempt = async (fn) => { try { return await fn(); } catch (e) { await ask
 /* CRM і постачання - дві окремі вкладки. Якщо потрібна вже відкрита, переходимо в неї
    без перезавантаження, щоб не пропало незбережене. */
 function tabLink(a, name) {
-  a.addEventListener("click", (e) => {
+  a.addEventListener("click", async (e) => {
     if (e.ctrlKey || e.shiftKey || e.metaKey) return;
     // в окремому вікні CRM (без вкладок) постачання теж відкривається вікном
     const app = !matchMedia("(display-mode: browser)").matches;
+    if (app) {                                 // вікно могли відкрити ярликом: сторінка його не бачить, а сервер знайде
+      e.preventDefault();
+      const r = await api("focus", "POST", {page: new URL(a.href).pathname}).catch(() => null);
+      if (r?.ok) return;
+    }
     const w = window.open("", name, app ? `popup,width=${Math.min(screen.availWidth - 80, 1500)},height=${screen.availHeight - 100}` : "");
+    if (!w && app) { location.href = a.href; return; }
     if (!w) return;                            // браузер заблокував вкладку: спрацює звичайне посилання
     e.preventDefault();
     let blank = true;

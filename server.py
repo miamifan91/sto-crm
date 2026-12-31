@@ -21,6 +21,7 @@ import calc  # noqa: E402
 import parse  # noqa: E402
 import people  # noqa: E402
 import shortcuts  # noqa: E402
+import window  # noqa: E402
 import updater  # noqa: E402
 from people import norm  # noqa: E402
 
@@ -821,7 +822,8 @@ FILES = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "application/ja
          "/common.js": ("common.js", "application/javascript"), "/supply": ("supply.html", "text/html"),
          "/supply.js": ("supply.js", "application/javascript"),
          "/lists.js": ("lists.js", "application/javascript"), "/cars.json": ("cars.json", "application/json"),
-         "/style.css": ("style.css", "text/css"), "/favicon.svg": ("favicon.svg", "image/svg+xml")}
+         "/style.css": ("style.css", "text/css"), "/favicon.svg": ("favicon.svg", "image/svg+xml"),
+         "/supply.svg": ("supply.svg", "image/svg+xml")}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -868,6 +870,10 @@ class Handler(BaseHTTPRequestHandler):
                 if self.command == "POST":
                     shortcuts.change(body.get("kind"), body.get("on") is True, DEMO)
                 return self.reply_json(200, shortcuts.state(DEMO))
+            if u.path == "/api/focus" and self.command == "POST":     # показати вже відкрите вікно CRM
+                page = body.get("page")
+                ok = page in window.TITLES and window.focus(window.title_of(page, DEMO))
+                return self.reply_json(200, {"ok": ok})
             if u.path == "/api/stop" and self.command == "POST":
                 self.reply_json(200, {"ok": True})
                 threading.Timer(0.5, leave, (0,)).start()

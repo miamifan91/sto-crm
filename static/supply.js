@@ -37,6 +37,7 @@ function card(o) {
 
 function render() {
   $("#demo").hidden = !S.demo;
+  document.title = "Постачання - CRM СТО" + (S.demo ? " (демо)" : "");       // за цим заголовком window.py знаходить відкрите вікно
   $$("#mode button").forEach((b) => {
     const k = b.dataset.m;
     b.classList.toggle("on", k === mode);

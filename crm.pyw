@@ -1,4 +1,4 @@
-"""Запуск CRM без чорного вікна: pythonw.exe crm.pyw [--demo] [--no-browser]
+"""Запуск CRM без чорного вікна: pythonw.exe crm.pyw [--demo] [--no-browser] [--supply]
 Те саме, що run.py, але помилки показує віконцем, бо консолі тут немає."""
 import ctypes
 import os
@@ -13,7 +13,8 @@ def main():
     import run
     try:                                 # сторінка відкривається окремим вікном, а не вкладкою браузера
         import window
-        webbrowser.open = lambda url, *a, **k: window.open_page(url, run.DEMO)
+        page = "/supply" if "--supply" in sys.argv else "/"
+        webbrowser.open = lambda url, *a, **k: window.open_page(url, run.DEMO, page)
     except Exception:  # noqa
         pass
     code = run.main()
